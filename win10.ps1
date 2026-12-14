@@ -12,6 +12,8 @@
     Run 1-Click Smart Optimize automatically in console mode.
 .PARAMETER NoElevation
     Skip automatic Administrator UAC elevation check.
+.PARAMETER SelfTest
+    Run a fast non-destructive diagnostic check (hardware scan, AI analysis, XAML load) and exit.
 .LINK
     https://dobbexhex.com
 #>
@@ -19,7 +21,9 @@
 param(
     [switch]$CLI,
     [switch]$AutoAI,
-    [switch]$NoElevation
+    [switch]$NoElevation,
+    [switch]$SelfTest,
+    [switch]$TempLaunch
 )
 
 Set-StrictMode -Off
@@ -31,7 +35,7 @@ $ErrorActionPreference = 'Continue'
 
 $Script:AppName                      = 'DOBBEX HEX'
 $Script:AppTitle                     = 'Windows 10 Optimizer'
-$Script:AppVersion                   = '4.0.0'
+$Script:AppVersion                   = '5.1.0'
 $Script:AppWebsite                   = 'https://dobbexhex.com'
 $Script:RemoteUrl                    = 'https://dobbexhex.com/win10'
 $Script:BaseDir                      = Join-Path $env:SystemDrive 'DobbexHex'
@@ -91,9 +95,10 @@ function Invoke-DobbexSelfElevate {
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
 
-    $flags = New-Object System.Collections.Generic.List[string]
-    if ($CLI)    { $flags.Add('-CLI') }
-    if ($AutoAI) { $flags.Add('-AutoAI') }
+    $flags = @()
+    if ($CLI)      { $flags += '-CLI' }
+    if ($AutoAI)   { $flags += '-AutoAI' }
+    if ($SelfTest) { $flags += '-SelfTest' }
     $flagStr = ($flags -join ' ')
 
     try {
@@ -102,10 +107,24 @@ function Invoke-DobbexSelfElevate {
             if ($flagStr) { $argLine = "$argLine $flagStr" }
             Start-Process -FilePath $psExe -Verb RunAs -ArgumentList $argLine | Out-Null
         } else {
-            $inner = "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((irm '$($Script:RemoteUrl)')))"
-            if ($flagStr) { $inner = "$inner $flagStr" }
-            $argLine = "-NoProfile -ExecutionPolicy Bypass -STA -Command `"$inner`""
-            Start-Process -FilePath $psExe -Verb RunAs -ArgumentList $argLine | Out-Null
+            $scriptBody = ''
+            try {
+                if ($null -ne $MyInvocation.MyCommand -and $null -ne $MyInvocation.MyCommand.ScriptContents) {
+                    $scriptBody = [string]$MyInvocation.MyCommand.ScriptContents
+                }
+            } catch { }
+            if ($scriptBody.Length -gt 5000) {
+                $tmpScript = Join-Path $env:TEMP ("dobbex_win10_{0}.ps1" -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                Set-Content -LiteralPath $tmpScript -Value $scriptBody -Encoding ASCII -Force -ErrorAction Stop
+                $argLine = "-NoProfile -ExecutionPolicy Bypass -STA -File `"$tmpScript`" -TempLaunch"
+                if ($flagStr) { $argLine = "$argLine $flagStr" }
+                Start-Process -FilePath $psExe -Verb RunAs -ArgumentList $argLine | Out-Null
+            } else {
+                $inner = "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((irm -UseBasicParsing '$($Script:RemoteUrl)')))"
+                if ($flagStr) { $inner = "$inner $flagStr" }
+                $argLine = "-NoProfile -ExecutionPolicy Bypass -STA -Command `"$inner`""
+                Start-Process -FilePath $psExe -Verb RunAs -ArgumentList $argLine | Out-Null
+            }
         }
         return $false
     } catch {
@@ -133,7 +152,9 @@ public static class DobbexWin32Console {
         $hwnd = [DobbexWin32Console]::GetConsoleWindow()
         if ($hwnd -ne [IntPtr]::Zero) {
             # 0 = SW_HIDE, 5 = SW_SHOW
-            [void][DobbexWin32Console]::ShowWindow($hwnd, $(if ($Visible) { 5 } else { 0 }))
+            $cmdShow = 0
+            if ($Visible) { $cmdShow = 5 }
+            [void][DobbexWin32Console]::ShowWindow($hwnd, $cmdShow)
         }
     } catch { }
 }
@@ -494,7 +515,8 @@ function Restore-DobbexFromBackup {
                 try {
                     if ($e.Exists -eq $true) {
                         if (-not (Test-Path -LiteralPath $e.Path)) { New-Item -Path $e.Path -Force -ErrorAction SilentlyContinue | Out-Null }
-                        $w = if ($e.Kind -eq 'Binary' -and $null -ne $e.Value) { [Convert]::FromBase64String([string]$e.Value) } else { $e.Value }
+                        $w = $e.Value
+                        if ($e.Kind -eq 'Binary' -and $null -ne $e.Value) { $w = [Convert]::FromBase64String([string]$e.Value) }
                         New-ItemProperty -LiteralPath $e.Path -Name $e.Name -Value $w -PropertyType $e.Kind -Force -ErrorAction SilentlyContinue | Out-Null
                     } else {
                         if (Test-Path -LiteralPath $e.Path) { Remove-ItemProperty -LiteralPath $e.Path -Name $e.Name -Force -ErrorAction SilentlyContinue }
@@ -562,7 +584,7 @@ function Resolve-DobbexCpuDetails {
             $skuSuffix = $Matches[4].ToUpper(); $isHybrid = $true
         } elseif ($clean -match '(i[3579])[\s-]+(\d{4,5})([A-Za-z0-9]*)') {
             $family = "Core $($Matches[1].ToLower())"; $modelNum = $Matches[2]; $skuSuffix = $Matches[3].ToUpper()
-            $generation = if ($modelNum.Length -eq 5) { [int]$modelNum.Substring(0, 2) } else { [int]$modelNum.Substring(0, 1) }
+            if ($modelNum.Length -eq 5) { $generation = [int]$modelNum.Substring(0, 2) } else { $generation = [int]$modelNum.Substring(0, 1) }
             $genLabel = "Gen $generation"
             if ($generation -ge 12) {
                 $isNonHybrid = ($modelNum -match '^(121|123|131|141|124|125)\d{2}$') -or ($modelNum -eq '12600' -and $skuSuffix -notmatch 'K')
@@ -615,10 +637,10 @@ function Resolve-DobbexCpuDetails {
 }
 
 function Get-DobbexGpuDetailsFast {
-    # Pure Registry GPU scanner (<5ms, zero WMI stall!)
-    $gpus = New-Object System.Collections.Generic.List[object]
+    # Pure Registry GPU scanner (<5ms, zero WMI stall, 100% PS 5.1 safe!)
+    $gpus = New-Object System.Collections.ArrayList
     $classRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-    $seenNames = New-Object System.Collections.Generic.HashSet[string]
+    $seenNames = @{}
 
     try {
         if (Test-Path -LiteralPath $classRoot) {
@@ -629,7 +651,9 @@ function Get-DobbexGpuDetailsFast {
                 $name = [string]$props.DriverDesc
                 if ([string]::IsNullOrWhiteSpace($name)) { continue }
                 if ($name -match 'Microsoft Basic Display|Parsec|Citrix|Virtual|RDPDD|Mirror|TeamViewer|AnyDesk|Indirect Display') { continue }
-                if (-not $seenNames.Add($name.ToLower())) { continue }
+                $nameKey = $name.ToLower()
+                if ($seenNames.ContainsKey($nameKey)) { continue }
+                $seenNames[$nameKey] = $true
 
                 $vendor = 'Other'
                 if ($name -match 'NVIDIA|GeForce|Quadro|RTX|GTX|GT\s?\d') { $vendor = 'NVIDIA' }
@@ -652,9 +676,9 @@ function Get-DobbexGpuDetailsFast {
                 $vramGB = [Math]::Round([double]$vramBytes / 1GB, 1)
 
                 # Fast PCIe MSI lookup via MatchingDeviceId
-                $matchId    = ([string]$props.MatchingDeviceId).ToUpper()
-                $msiRegPath = ''
-                $msiEnabled = $false
+                $matchId     = ([string]$props.MatchingDeviceId).ToUpper()
+                $msiRegPath  = ''
+                $msiEnabled  = $false
                 $supportsMsi = $false
                 if ($matchId -match '^PCI\\(VEN_[0-9A-F]+&DEV_[0-9A-F]+)') {
                     $pciPrefix = $Matches[1]
@@ -678,7 +702,7 @@ function Get-DobbexGpuDetailsFast {
                 if ($vendor -eq 'AMD' -and $name -match 'RX\s*(5|6|7|9)\d{3}')       { $supportsHags = $true }
                 if ($vendor -eq 'Intel' -and $name -match 'Arc')                     { $supportsHags = $true }
 
-                $gpus.Add([PSCustomObject]@{
+                [void]$gpus.Add([PSCustomObject]@{
                     Name = $name; Vendor = $vendor; IsIntegrated = $isIntegrated
                     VramMB = $vramMB; VramGB = $vramGB; DriverVersion = [string]$props.DriverVersion
                     ClassRegPath = $ck.PSPath; MsiRegPath = $msiRegPath
@@ -689,13 +713,14 @@ function Get-DobbexGpuDetailsFast {
     } catch { }
 
     if ($gpus.Count -eq 0) {
-        $gpus.Add([PSCustomObject]@{
+        [void]$gpus.Add([PSCustomObject]@{
             Name = 'Standard Graphics Adapter'; Vendor = 'Other'; IsIntegrated = $true
             VramMB = 0; VramGB = 0; DriverVersion = ''; ClassRegPath = ''; MsiRegPath = ''
             SupportsMsi = $false; MsiEnabled = $false; SupportsHags = $false
         })
     }
-    return @($gpus)
+    $outGpus = $gpus.ToArray()
+    return ,$outGpus
 }
 
 function Get-DobbexSystemProfile {
@@ -746,6 +771,14 @@ function Get-DobbexSystemProfile {
     $allGpus = @(Get-DobbexGpuDetailsFast)
     $primaryGpu = $allGpus | Where-Object { -not $_.IsIntegrated } | Sort-Object VramMB -Descending | Select-Object -First 1
     if ($null -eq $primaryGpu) { $primaryGpu = $allGpus | Sort-Object VramMB -Descending | Select-Object -First 1 }
+    if ($null -eq $primaryGpu) {
+        $primaryGpu = [PSCustomObject]@{
+            Name = 'Standard Graphics Adapter'; Vendor = 'Other'; IsIntegrated = $true
+            VramMB = 0; VramGB = 0; DriverVersion = ''; ClassRegPath = ''; MsiRegPath = ''
+            SupportsMsi = $false; MsiEnabled = $false; SupportsHags = $false
+        }
+        $allGpus = @($primaryGpu)
+    }
     $isHybridGpu = ($allGpus.Count -gt 1) -and (@($allGpus | Where-Object { -not $_.IsIntegrated }).Count -gt 0)
 
     # 5. RAM Info (Instant .NET ComputerInfo - <4ms!)
@@ -764,7 +797,10 @@ function Get-DobbexSystemProfile {
     $ramTotalGB = [Math]::Round([double]$ramBytes / 1GB, 1)
     $ramTotalMB = [int][Math]::Round([double]$ramBytes / 1MB)
     $ramTotalKB = [int][Math]::Min([double][int]::MaxValue, [Math]::Round([double]$ramBytes / 1KB))
-    $ramTier = if ($ramTotalGB -le 5) { 'LowRAM' } elseif ($ramTotalGB -le 9) { 'Standard8GB' } elseif ($ramTotalGB -le 18) { 'Gaming16GB' } else { 'High32GBPlus' }
+    $ramTier = 'High32GBPlus'
+    if ($ramTotalGB -le 5) { $ramTier = 'LowRAM' }
+    elseif ($ramTotalGB -le 9) { $ramTier = 'Standard8GB' }
+    elseif ($ramTotalGB -le 18) { $ramTier = 'Gaming16GB' }
 
     $memCompression = $false
     try {
@@ -816,7 +852,8 @@ function Get-DobbexSystemProfile {
             $ni = $nics[0]
             $netName = $ni.Name
             $isWifi = ($ni.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Wireless80211) -or ($ni.Name -match 'Wi-?Fi|Wireless|WLAN')
-            $netType = if ($isWifi) { 'Wi-Fi' } else { 'Ethernet' }
+            $netType = 'Ethernet'
+            if ($isWifi) { $netType = 'Wi-Fi' }
             if ($ni.Speed -ge 1000000000) { $netSpeed = ("{0} Gbps" -f [Math]::Round([double]$ni.Speed / 1000000000.0, 1)) }
             elseif ($ni.Speed -gt 0)      { $netSpeed = ("{0} Mbps" -f [Math]::Round([double]$ni.Speed / 1000000.0, 0)) }
         }
@@ -857,9 +894,11 @@ function Get-DobbexSystemProfile {
     try { $processCount = @(Get-Process -ErrorAction SilentlyContinue).Count } catch { }
 
     $sw.Stop()
+    $formFactor = 'Desktop'
+    if ($isLaptop) { $formFactor = 'Laptop' }
     $profile = [PSCustomObject]@{
         OsCaption = $osCaption; OsDisplayVersion = $osDisplay; OsBuild = $osBuild; IsWin11 = $isWin11
-        Cpu = $cpu; IsLaptop = $isLaptop; FormFactor = if ($isLaptop) { 'Laptop' } else { 'Desktop' }
+        Cpu = $cpu; IsLaptop = $isLaptop; FormFactor = $formFactor
         Gpus = $allGpus; PrimaryGpu = $primaryGpu; IsHybridGpu = $isHybridGpu
         RamTotalGB = $ramTotalGB; RamTotalMB = $ramTotalMB; RamTotalKB = $ramTotalKB; RamFreeMB = $ramFreeMB; RamUsedPct = $ramUsedPct; RamTier = $ramTier; MemoryCompression = $memCompression
         DiskType = $diskType; DiskModel = $diskModel; DiskFreeGB = $diskFreeGB; DiskTotalGB = $diskTotalGB; DiskUsedPct = $diskUsedPct; IsSsd = $isSsd
@@ -867,7 +906,7 @@ function Get-DobbexSystemProfile {
         ActivePowerPlanName = $activePlanName; ActivePowerPlanGuid = $activePlanGuid
         GameDvrEnabled = $gameDvrOn; GameModeEnabled = $gameModeOn; HagsEnabled = $hagsOn
         BgAppsEnabled = $bgAppsEnabled; TelemetryRunning = $telemetryRunning; SysMainRunning = $sysMainRunning
-        NetThrottlingDisabled = $netThrottlingDisabled; CpuPriorityOptimized = $priorityOpt
+        NetThrottlingDisabled = $netThrottlingDisabled; CpuPriorityOptimized = $priorityOpt; Win32PriorityVal = [int]$prVal
         ProcessCount = $processCount; ScanMs = [int]$sw.ElapsedMilliseconds
     }
 
@@ -883,70 +922,81 @@ function Invoke-DobbexAiAnalysis {
     param([Parameter(Mandatory = $true)]$Profile)
 
     $score = 100
-    $checks = New-Object System.Collections.Generic.List[object]
+    $checks = New-Object System.Collections.ArrayList
 
     $powerOk = ($Profile.ActivePowerPlanName -match 'DOBBEX|Ultimate|High Performance')
     if (-not $powerOk) { $score -= 15 }
-    $checks.Add([PSCustomObject]@{
-        Title  = 'Power Plan Speed'
-        Ok     = $powerOk
-        Status = if ($powerOk) { $Profile.ActivePowerPlanName } else { "$($Profile.ActivePowerPlanName) (Slow)" }
-        Hint   = if ($powerOk) { 'CPU boosts cleanly without power-saving delay.' } else { 'Switch to DOBBEX Performance Plan for faster response.' }
-    })
+    $pStat = "$($Profile.ActivePowerPlanName) (Slow)"
+    $pHint = 'Switch to DOBBEX Performance Plan for faster response.'
+    if ($powerOk) {
+        $pStat = $Profile.ActivePowerPlanName
+        $pHint = 'CPU boosts cleanly without power-saving delay.'
+    }
+    [void]$checks.Add([PSCustomObject]@{ Title = 'Power Plan Speed'; Ok = $powerOk; Status = $pStat; Hint = $pHint })
 
     $dvrOk = (-not $Profile.GameDvrEnabled) -and $Profile.GameModeEnabled
     if ($Profile.GameDvrEnabled) { $score -= 15 }
     if (-not $Profile.GameModeEnabled) { $score -= 6 }
-    $checks.Add([PSCustomObject]@{
-        Title  = 'Game Mode & Capture'
-        Ok     = $dvrOk
-        Status = if ($dvrOk) { 'Optimized' } elseif ($Profile.GameDvrEnabled) { 'Recording ON' } else { 'Game Mode OFF' }
-        Hint   = if ($dvrOk) { 'Background capture is off and Game Mode is active.' } else { 'Background capture wastes FPS even when not recording.' }
-    })
+    $dStat = 'Game Mode OFF'
+    $dHint = 'Background capture wastes FPS even when not recording.'
+    if ($dvrOk) {
+        $dStat = 'Optimized'
+        $dHint = 'Background capture is off and Game Mode is active.'
+    } elseif ($Profile.GameDvrEnabled) {
+        $dStat = 'Recording ON'
+    }
+    [void]$checks.Add([PSCustomObject]@{ Title = 'Game Mode & Capture'; Ok = $dvrOk; Status = $dStat; Hint = $dHint })
 
     $bgOk = (-not $Profile.BgAppsEnabled) -and ($Profile.ProcessCount -lt 135)
     if ($Profile.BgAppsEnabled) { $score -= 11 }
     if ($Profile.ProcessCount -ge 150) { $score -= 6 }
-    $checks.Add([PSCustomObject]@{
-        Title  = 'Background Apps'
-        Ok     = $bgOk
-        Status = if ($bgOk) { "$($Profile.ProcessCount) Procs (Clean)" } else { "$($Profile.ProcessCount) Procs (Heavy)" }
-        Hint   = if ($bgOk) { 'Background Store apps are paused to save CPU & RAM.' } else { 'Idle background apps are using CPU and memory.' }
-    })
+    $bStat = "$($Profile.ProcessCount) Procs (Heavy)"
+    $bHint = 'Idle background apps are using CPU and memory.'
+    if ($bgOk) {
+        $bStat = "$($Profile.ProcessCount) Procs (Clean)"
+        $bHint = 'Background Store apps are paused to save CPU & RAM.'
+    }
+    [void]$checks.Add([PSCustomObject]@{ Title = 'Background Apps'; Ok = $bgOk; Status = $bStat; Hint = $bHint })
 
     $telOk = (-not $Profile.TelemetryRunning) -and ((-not $Profile.IsSsd) -or (-not $Profile.SysMainRunning))
     if ($Profile.TelemetryRunning) { $score -= 10 }
     if ($Profile.IsSsd -and $Profile.SysMainRunning) { $score -= 8 }
-    $checks.Add([PSCustomObject]@{
-        Title  = 'Telemetry & Disk Load'
-        Ok     = $telOk
-        Status = if ($telOk) { 'Trimmed' } else { 'Active Overhead' }
-        Hint   = if ($telOk) { 'Windows tracking and unnecessary SSD caching are off.' } else { 'Telemetry or SSD SysMain is creating background disk activity.' }
-    })
+    $tStat = 'Active Overhead'
+    $tHint = 'Telemetry or SSD SysMain is creating background disk activity.'
+    if ($telOk) {
+        $tStat = 'Trimmed'
+        $tHint = 'Windows tracking and unnecessary SSD caching are off.'
+    }
+    [void]$checks.Add([PSCustomObject]@{ Title = 'Telemetry & Disk Load'; Ok = $telOk; Status = $tStat; Hint = $tHint })
 
     $netOk = $Profile.NetThrottlingDisabled
     if (-not $netOk) { $score -= 10 }
-    $checks.Add([PSCustomObject]@{
-        Title  = 'Network Latency'
-        Ok     = $netOk
-        Status = if ($netOk) { 'Low-Lag Ready' } else { 'Throttled' }
-        Hint   = if ($netOk) { 'Multimedia packet throttling is disabled for steady ping.' } else { 'Windows default network throttling increases online ping spikes.' }
-    })
+    $nStat = 'Throttled'
+    $nHint = 'Windows default network throttling increases online ping spikes.'
+    if ($netOk) {
+        $nStat = 'Low-Lag Ready'
+        $nHint = 'Multimedia packet throttling is disabled for steady ping.'
+    }
+    [void]$checks.Add([PSCustomObject]@{ Title = 'Network Latency'; Ok = $netOk; Status = $nStat; Hint = $nHint })
 
     $gpuCpuOk = $Profile.CpuPriorityOptimized -and ((-not $Profile.PrimaryGpu.SupportsMsi) -or $Profile.PrimaryGpu.MsiEnabled)
     if (-not $Profile.CpuPriorityOptimized) { $score -= 10 }
     if ($Profile.PrimaryGpu.SupportsMsi -and -not $Profile.PrimaryGpu.MsiEnabled) { $score -= 9 }
-    $checks.Add([PSCustomObject]@{
-        Title  = 'CPU & GPU Response'
-        Ok     = $gpuCpuOk
-        Status = if ($gpuCpuOk) { 'Low Latency' } else { 'Default Delay' }
-        Hint   = if ($gpuCpuOk) { 'Active window priority and GPU interrupts are tuned.' } else { 'Tuning active window priority & GPU MSI cuts frame stutters.' }
-    })
+    $gStat = 'Default Delay'
+    $gHint = 'Tuning active window priority & GPU MSI cuts frame stutters.'
+    if ($gpuCpuOk) {
+        $gStat = 'Low Latency'
+        $gHint = 'Active window priority and GPU interrupts are tuned.'
+    }
+    [void]$checks.Add([PSCustomObject]@{ Title = 'CPU & GPU Response'; Ok = $gpuCpuOk; Status = $gStat; Hint = $gHint })
 
     if ($score -lt 12) { $score = 12 }
     if ($score -gt 100) { $score = 100 }
 
-    $grade = if ($score -ge 90) { 'OPTIMIZED' } elseif ($score -ge 75) { 'GOOD' } elseif ($score -ge 55) { 'NEEDS BOOST' } else { 'SLOW / CLUTTERED' }
+    $grade = 'SLOW / CLUTTERED'
+    if ($score -ge 90)     { $grade = 'OPTIMIZED' }
+    elseif ($score -ge 75) { $grade = 'GOOD' }
+    elseif ($score -ge 55) { $grade = 'NEEDS BOOST' }
 
     # Determine Hardware Profile
     $profileTitle = 'Balanced Desktop PC'; $profileBadge = 'DESKTOP'
@@ -964,23 +1014,43 @@ function Invoke-DobbexAiAnalysis {
         $profileTitle = 'High-Performance Desktop'; $profileBadge = 'PERFORMANCE'
     }
 
+    $checksArr = $checks.ToArray()
+    $bottleneckCnt = 0
+    foreach ($chkItem in $checksArr) {
+        if (-not $chkItem.Ok) { $bottleneckCnt++ }
+    }
+
+    $boostModeAC = 2
+    if ($Profile.IsLaptop) { $boostModeAC = 4 }
+    $minCpuStateAC = 100
+    if ($Profile.IsLaptop -or $Profile.Cpu.IsHybrid) { $minCpuStateAC = 5 }
+    $enableHags = ($Profile.PrimaryGpu.SupportsHags -and $Profile.OsBuild -ge 19041)
+    $enableMsiMode = [bool]$Profile.PrimaryGpu.SupportsMsi
+    $disableMpo = (-not $Profile.PrimaryGpu.IsIntegrated) -and ($Profile.PrimaryGpu.Vendor -in @('NVIDIA', 'AMD'))
+    $keepMemComp = ($Profile.RamTotalGB -lt 15.5)
+    $disablePagingExec = ($Profile.RamTotalGB -ge 15.5)
+    $disableSysMain = [bool]$Profile.IsSsd
+    $aggressiveVisuals = ($Profile.PrimaryGpu.IsIntegrated) -or ($Profile.RamTotalGB -le 8.5) -or ($Profile.Cpu.Tier -eq 'Low')
+    $netResponsiveness = 10
+    if ($Profile.Cpu.Threads -ge 12 -and -not $Profile.IsLaptop) { $netResponsiveness = 0 }
+
     $plan = [PSCustomObject]@{
         HealthScore        = $score
         ScoreGrade         = $grade
-        Checks             = @($checks)
-        BottleneckCount    = (@($checks | Where-Object { -not $_.Ok })).Count
+        Checks             = $checksArr
+        BottleneckCount    = $bottleneckCnt
         ProfileTitle       = $profileTitle
         ProfileBadge       = $profileBadge
-        BoostModeAC        = if ($Profile.IsLaptop) { 4 } else { 2 }
-        MinCpuStateAC      = if ($Profile.IsLaptop -or $Profile.Cpu.IsHybrid) { 5 } else { 100 }
-        EnableHags         = ($Profile.PrimaryGpu.SupportsHags -and $Profile.OsBuild -ge 19041)
-        EnableMsiMode      = $Profile.PrimaryGpu.SupportsMsi
-        DisableMpo         = (-not $Profile.PrimaryGpu.IsIntegrated) -and ($Profile.PrimaryGpu.Vendor -in @('NVIDIA', 'AMD'))
-        KeepMemCompression = ($Profile.RamTotalGB -lt 15.5)
-        DisablePagingExec  = ($Profile.RamTotalGB -ge 15.5)
-        DisableSysMain     = $Profile.IsSsd
-        AggressiveVisuals  = ($Profile.PrimaryGpu.IsIntegrated) -or ($Profile.RamTotalGB -le 8.5) -or ($Profile.Cpu.Tier -eq 'Low')
-        NetResponsiveness  = if ($Profile.Cpu.Threads -ge 12 -and -not $Profile.IsLaptop) { 0 } else { 10 }
+        BoostModeAC        = $boostModeAC
+        MinCpuStateAC      = $minCpuStateAC
+        EnableHags         = $enableHags
+        EnableMsiMode      = $enableMsiMode
+        DisableMpo         = $disableMpo
+        KeepMemCompression = $keepMemComp
+        DisablePagingExec  = $disablePagingExec
+        DisableSysMain     = $disableSysMain
+        AggressiveVisuals  = $aggressiveVisuals
+        NetResponsiveness  = $netResponsiveness
     }
 
     $Script:AiPlan = $plan
@@ -1015,22 +1085,39 @@ function Invoke-DobbexPowerPlan {
     }
     if (-not $guid) { $guid = 'SCHEME_CURRENT' }
     else {
-        $desc = if ($Profile.IsLaptop) { 'DOBBEX HEX Thermal-Smart Laptop Plan' } else { 'DOBBEX HEX Performance Desktop Plan' }
+        $desc = 'DOBBEX HEX Performance Desktop Plan'
+        if ($Profile.IsLaptop) { $desc = 'DOBBEX HEX Thermal-Smart Laptop Plan' }
         Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments ("/changename {0} `"DOBBEX HEX Performance`" `"{1}`"" -f $guid, $desc) -TimeoutSeconds 8 | Out-Null
     }
+
+    $incPolicy = 2
+    if ($Profile.IsLaptop) { $incPolicy = 1 }
 
     $cmds = @(
         "/setacvalueindex $guid SUB_PROCESSOR PROCTHROTTLEMAX 100",
         "/setacvalueindex $guid SUB_PROCESSOR PROCTHROTTLEMIN $($Ai.MinCpuStateAC)",
         "/setacvalueindex $guid SUB_PROCESSOR 0cc5b647-c1df-4637-891a-dec35c318583 100",
+        "/setacvalueindex $guid SUB_PROCESSOR ea062031-0e34-4ff1-9b6d-eb1059334028 100",
         "/setacvalueindex $guid SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 $($Ai.BoostModeAC)",
+        "/setacvalueindex $guid SUB_PROCESSOR 45bcc044-d885-43e2-8605-ee0ec6e96b59 100",
+        "/setacvalueindex $guid SUB_PROCESSOR 4d2b0152-7d5c-498b-88e2-34345392a2c5 15",
+        "/setacvalueindex $guid SUB_PROCESSOR 06cadf0e-64ed-448a-8927-ce7bf90eb35d 10",
+        "/setacvalueindex $guid SUB_PROCESSOR 12a0ab44-fe28-4fa9-b3bd-4b64f44960a6 8",
+        "/setacvalueindex $guid SUB_PROCESSOR 465e1f50-b610-473a-ab58-00d1077dc418 $incPolicy",
         "/setacvalueindex $guid SUB_PROCESSOR 94d3a615-a899-4ac5-ae2b-e4d8f634367f 1",
         "/setacvalueindex $guid SUB_PROCESSOR 5d76a2ca-e8c0-402f-a133-2158492d58ad 0",
         "/setacvalueindex $guid 501a4d13-42af-4429-9fd1-a8218c268e20 ee12f906-d277-404b-b6da-e5fa1a576df5 0",
         "/setacvalueindex $guid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0",
         "/setacvalueindex $guid 0012ee47-9041-4b5d-9b77-535fba8b1442 6738e2c4-e8a5-4a42-b16a-e040e769756e 0",
-        "/setacvalueindex $guid 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a 0"
+        "/setacvalueindex $guid 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a 0",
+        "/setacvalueindex $guid 44f3beca-a7c0-460e-9df2-bb8b99e0cba6 3619c3f2-afb2-4afc-b0e9-e7fef372de36 2"
     )
+    if ($Profile.Cpu.IsHybrid) {
+        # Intel 12th-14th Gen / Core Ultra Hybrid P+E Scheduler Priority
+        $cmds += "/setacvalueindex $guid SUB_PROCESSOR 7f2f5cfa-f10c-4823-b5e1-e93ae85f46b5 4"
+        $cmds += "/setacvalueindex $guid SUB_PROCESSOR 93b8b6dc-0698-4d1c-9ee4-0644e900c85d 5"
+        $cmds += "/setacvalueindex $guid SUB_PROCESSOR bae08b81-2d5e-4688-ad6a-132433566544 5"
+    }
     if ($Profile.IsLaptop) {
         $cmds += "/setdcvalueindex $guid SUB_PROCESSOR PROCTHROTTLEMAX 85"
         $cmds += "/setdcvalueindex $guid SUB_PROCESSOR PROCTHROTTLEMIN 5"
@@ -1039,7 +1126,7 @@ function Invoke-DobbexPowerPlan {
     }
     foreach ($c in $cmds) { Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments $c -TimeoutSeconds 6 | Out-Null }
     Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments ("/setactive {0}" -f $guid) -TimeoutSeconds 8 | Out-Null
-    Write-DobbexLog 'DOBBEX HEX Performance Power Plan activated.' 'OK'
+    Write-DobbexLog 'DOBBEX HEX Performance Power Plan activated (unparked cores, fast boost ramp, PCIe/USB/Wi-Fi full power).' 'OK'
     return $true
 }
 
@@ -1079,6 +1166,7 @@ function Invoke-DobbexCpuOptimize {
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'GlobalTimerResolutionRequests' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'CoalescingTimerDisabled' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name 'CoalescingTimerInterval' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'IRQ8Priority' -Value 1 -Type DWord | Out-Null
 
     if (-not $Profile.IsLaptop) {
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value 1 -Type DWord | Out-Null
@@ -1097,10 +1185,16 @@ function Invoke-DobbexCpuOptimize {
         Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/deletevalue disabledynamictick' -TimeoutSeconds 8 | Out-Null
     }
 
-    Set-DobbexScheduledTaskState -TaskPath '\Microsoft\Windows\TaskScheduler\' -TaskName 'Idle Maintenance' -Disable $true | Out-Null
-    Set-DobbexScheduledTaskState -TaskPath '\Microsoft\Windows\TaskScheduler\' -TaskName 'Maintenance Configurator' -Disable $true | Out-Null
+    foreach ($mt in @(
+        @{ P = '\Microsoft\Windows\TaskScheduler\'; N = 'Idle Maintenance' },
+        @{ P = '\Microsoft\Windows\TaskScheduler\'; N = 'Maintenance Configurator' },
+        @{ P = '\Microsoft\Windows\DiskDiagnostic\'; N = 'Microsoft-Windows-DiskDiagnosticDataCollector' },
+        @{ P = '\Microsoft\Windows\Power Efficiency Diagnostics\'; N = 'AnalyzeSystem' }
+    )) {
+        Set-DobbexScheduledTaskState -TaskPath $mt.P -TaskName $mt.N -Disable $true | Out-Null
+    }
     Save-DobbexBackup
-    Write-DobbexLog 'CPU & timer balance complete.' 'OK'
+    Write-DobbexLog 'CPU scheduler, kernel timers & interrupt balance complete.' 'OK'
 }
 
 function Set-DobbexGameDvrAndMode {
@@ -1129,9 +1223,11 @@ function Set-DobbexGameDvrAndMode {
 function Set-DobbexHags {
     param([bool]$Enable = $true)
     Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_HAGS' | Out-Null
-    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode' -Value $(if ($Enable) { 2 } else { 1 }) -Type DWord | Out-Null
+    $hv = 1; $hl = 'OFF'
+    if ($Enable) { $hv = 2; $hl = 'ON' }
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode' -Value $hv -Type DWord | Out-Null
     Save-DobbexBackup
-    Write-DobbexLog ("Hardware GPU Scheduling (HAGS) -> {0} (restart to apply)." -f $(if ($Enable) { 'ON' } else { 'OFF' })) 'OK'
+    Write-DobbexLog ("Hardware GPU Scheduling (HAGS) -> {0} (restart to apply)." -f $hl) 'OK'
 }
 
 function Set-DobbexMpo {
@@ -1178,6 +1274,7 @@ function Invoke-DobbexGpuOptimize {
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'TdrDelay' -Value 10 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'TdrDdiDelay' -Value 10 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'PlatformSupportMiracast' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' -Name 'OverlayMinFPS' -Value 0 -Type DWord | Out-Null
     Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' -Name 'DisableIndependentFlip' | Out-Null
 
     if ($Ai.EnableHags)    { Set-DobbexHags -Enable $true }
@@ -1188,20 +1285,37 @@ function Invoke-DobbexGpuOptimize {
         if ($gpu.Vendor -eq 'NVIDIA') {
             Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'RmGpsPsEnablePerCpuCoreDpc' -Value 1 -Type DWord | Out-Null
             Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\nvlddmkm\Global\NVTweak' -Name 'DisplayPowerSaving' -Value 0 -Type DWord | Out-Null
+            Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\nvlddmkm\FTS' -Name 'EnableRID61684' -Value 1 -Type DWord | Out-Null
             Set-DobbexService -Name 'NvTelemetryContainer' -StartupType Disabled -StopNow | Out-Null
+            try {
+                foreach ($nt in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match '^NvTmRep|^NvTmMon|^NvNodeLauncher' })) {
+                    Disable-ScheduledTask -TaskPath $nt.TaskPath -TaskName $nt.TaskName -ErrorAction SilentlyContinue | Out-Null
+                }
+            } catch { }
+            Write-DobbexLog ("Applied NVIDIA low-latency DPC & telemetry cleanup for {0}." -f $gpu.Name) 'OK'
         } elseif ($gpu.Vendor -eq 'AMD' -and $gpu.ClassRegPath) {
             Set-DobbexRegistry -Path $gpu.ClassRegPath -Name 'EnableUlps' -Value 0 -Type DWord | Out-Null
             Set-DobbexRegistry -Path $gpu.ClassRegPath -Name 'EnableUlps_NA' -Value '0' -Type String | Out-Null
+            Set-DobbexRegistry -Path $gpu.ClassRegPath -Name 'KMD_EnableInternalLargePage' -Value 2 -Type DWord | Out-Null
+            Set-DobbexRegistry -Path $gpu.ClassRegPath -Name 'DisableDMACopy' -Value 0 -Type DWord | Out-Null
             $umd = Join-Path $gpu.ClassRegPath 'UMD'
             if (Test-Path -LiteralPath $umd) { Set-DobbexRegistry -Path $umd -Name 'StutterMode' -Value 0 -Type DWord | Out-Null }
+            try {
+                foreach ($at in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match '^AMDLinkUpdate|^StartCN|^AMDRyzenMasterSDKTask' })) {
+                    Disable-ScheduledTask -TaskPath $at.TaskPath -TaskName $at.TaskName -ErrorAction SilentlyContinue | Out-Null
+                }
+            } catch { }
+            Write-DobbexLog ("Applied AMD ULPS-OFF & stutter-reduction tuning for {0}." -f $gpu.Name) 'OK'
         } elseif ($gpu.Vendor -eq 'Intel' -and $gpu.IsIntegrated -and $Profile.PrimaryGpu.Name -eq $gpu.Name) {
-            $seg = if ($Profile.RamTotalGB -ge 15.5) { 1024 } elseif ($Profile.RamTotalGB -ge 7.5) { 512 } else { 256 }
+            $seg = 256
+            if ($Profile.RamTotalGB -ge 15.5) { $seg = 1024 } elseif ($Profile.RamTotalGB -ge 7.5) { $seg = 512 }
             Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Intel\GMM' -Name 'DedicatedSegmentSize' -Value $seg -Type DWord | Out-Null
+            Write-DobbexLog ("Calibrated Intel iGPU memory segment ({0} MB) for {1}." -f $seg, $gpu.Name) 'OK'
         }
     }
 
     Save-DobbexBackup
-    Write-DobbexLog 'Graphics & DirectX optimization complete.' 'OK'
+    Write-DobbexLog 'Graphics & DirectX frame-pacing optimization complete.' 'OK'
 }
 
 function Invoke-DobbexRamStorageOptimize {
@@ -1217,7 +1331,9 @@ function Invoke-DobbexRamStorageOptimize {
     $mm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
     Set-DobbexRegistry -Path $mm -Name 'LargeSystemCache' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path $mm -Name 'ClearPageFileAtShutdown' -Value 0 -Type DWord | Out-Null
-    Set-DobbexRegistry -Path $mm -Name 'DisablePagingExecutive' -Value $(if ($Ai.DisablePagingExec) { 1 } else { 0 }) -Type DWord | Out-Null
+    $dpeVal = 0
+    if ($Ai.DisablePagingExec) { $dpeVal = 1 }
+    Set-DobbexRegistry -Path $mm -Name 'DisablePagingExecutive' -Value $dpeVal -Type DWord | Out-Null
 
     try {
         if ($Ai.KeepMemCompression) { Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue }
@@ -1228,6 +1344,7 @@ function Invoke-DobbexRamStorageOptimize {
     Invoke-DobbexProcess -FilePath 'fsutil.exe' -Arguments 'behavior set disable8dot3 1' -TimeoutSeconds 8 | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'NtfsMemoryUsage' -Value 2 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'NtfsDisableLastAccessUpdate' -Value 1 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'ContigFileAllocSize' -Value 1536 -Type DWord | Out-Null
 
     if ($Profile.IsSsd) {
         Invoke-DobbexProcess -FilePath 'fsutil.exe' -Arguments 'behavior set DisableDeleteNotify 0' -TimeoutSeconds 8 | Out-Null
@@ -1375,6 +1492,9 @@ function Invoke-DobbexNetworkOptimize {
 
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' -Name 'MaxCacheTtl' -Value 86400 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' -Name 'MaxNegativeCacheTtl' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'DefaultTTL' -Value 64 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'MaxUserPort' -Value 65534 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'TcpTimedWaitDelay' -Value 30 -Type DWord | Out-Null
 
     # Apply Nagle disabler on active network interface GUIDs using instant .NET NetworkInterface
     $ifRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
@@ -1393,9 +1513,28 @@ function Invoke-DobbexNetworkOptimize {
         }
     } catch { }
 
+    # Safely disable ONLY NIC power-saving features (EEE, Green Ethernet, Power Saving) - NEVER touches SpeedDuplex/RSS or disables Wi-Fi!
+    $nicPowerTuned = 0
+    try {
+        if (Get-Command -Name 'Get-NetAdapterAdvancedProperty' -ErrorAction SilentlyContinue) {
+            $upAdapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
+            foreach ($ad in $upAdapters) {
+                $advProps = @(Get-NetAdapterAdvancedProperty -Name $ad.Name -ErrorAction SilentlyContinue)
+                foreach ($ap in $advProps) {
+                    if ($ap.DisplayName -match 'Energy-?Efficient Ethernet|Green Ethernet|Power Saving Mode|Ultra Low Power|Gigabit Lite|Advanced EEE') {
+                        try {
+                            Set-NetAdapterAdvancedProperty -Name $ad.Name -DisplayName $ap.DisplayName -DisplayValue 'Disabled' -NoRestart -ErrorAction Stop
+                            $nicPowerTuned++
+                        } catch { }
+                    }
+                }
+            }
+        }
+    } catch { }
+
     Invoke-DobbexProcess -FilePath 'ipconfig.exe' -Arguments '/flushdns' -TimeoutSeconds 8 | Out-Null
     Save-DobbexBackup
-    Write-DobbexLog ("Network optimized cleanly ({0} active interface(s) tuned)." -f $nagleCnt) 'OK'
+    Write-DobbexLog ("Network optimized cleanly ({0} active interface(s) Nagle-tuned, {1} NIC power-saving throttle(s) disabled)." -f $nagleCnt, $nicPowerTuned) 'OK'
 }
 
 function Test-DobbexDnsLatency {
@@ -1407,26 +1546,31 @@ function Test-DobbexDnsLatency {
         [PSCustomObject]@{ Name = 'OpenDNS';    Primary = '208.67.222.222'; Secondary = '208.67.220.220' },
         [PSCustomObject]@{ Name = 'AdGuard';    Primary = '94.140.14.14';   Secondary = '94.140.15.15' }
     )
-    $results = New-Object System.Collections.Generic.List[object]
+    $results = New-Object System.Collections.ArrayList
     $ping = New-Object System.Net.NetworkInformation.Ping
     foreach ($p in $providers) {
-        $samples = New-Object System.Collections.Generic.List[int]
+        $samples = @()
         for ($i = 0; $i -lt 3; $i++) {
             try {
                 $r = $ping.Send($p.Primary, 700)
-                if ($r.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $samples.Add([int]$r.RoundtripTime) }
+                if ($r.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $samples += [int]$r.RoundtripTime }
             } catch { }
         }
-        $avg = if ($samples.Count -gt 0) { [int][Math]::Round(($samples | Measure-Object -Average).Average) } else { 999 }
-        $results.Add([PSCustomObject]@{
+        $avg = 999
+        if ($samples.Count -gt 0) {
+            $avg = [int][Math]::Round(($samples | Measure-Object -Average).Average)
+        }
+        $stTxt = 'Timeout'
+        if ($avg -lt 999) { $stTxt = ("{0} ms" -f $avg) }
+        [void]$results.Add([PSCustomObject]@{
             Name = $p.Name; Primary = $p.Primary; Secondary = $p.Secondary
-            AvgMs = $avg; Status = if ($avg -lt 999) { "{0} ms" -f $avg } else { 'Timeout' }
+            AvgMs = $avg; Status = $stTxt
         })
     }
     $ping.Dispose()
-    $sorted = @($results | Sort-Object AvgMs)
+    $sorted = @($results.ToArray() | Sort-Object AvgMs)
     foreach ($r in $sorted) { Write-DobbexLog ("  DNS {0,-10} ({1,-15}) -> {2}" -f $r.Name, $r.Primary, $r.Status) 'INFO' }
-    return $sorted
+    return ,$sorted
 }
 
 function Set-DobbexDnsProvider {
@@ -1479,22 +1623,26 @@ function Test-DobbexGamingPing {
     param([string]$Target = '1.1.1.1', [int]$Count = 8)
     Write-DobbexLog ("Testing live ping & jitter ({0} packets to {1})..." -f $Count, $Target) 'STEP'
     $ping = New-Object System.Net.NetworkInformation.Ping
-    $times = New-Object System.Collections.Generic.List[int]; $lost = 0
+    $times = @(); $lost = 0
     for ($i = 1; $i -le $Count; $i++) {
         try {
             $r = $ping.Send($Target, 1000)
-            if ($r.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $times.Add([int]$r.RoundtripTime) } else { $lost++ }
+            if ($r.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $times += [int]$r.RoundtripTime } else { $lost++ }
         } catch { $lost++ }
         Start-Sleep -Milliseconds 100
     }
     $ping.Dispose()
     if ($times.Count -gt 0) {
-        $min = ($times | Measure-Object -Minimum).Minimum
-        $max = ($times | Measure-Object -Maximum).Maximum
+        $min = [int]($times | Measure-Object -Minimum).Minimum
+        $max = [int]($times | Measure-Object -Maximum).Maximum
         $avg = [int][Math]::Round(($times | Measure-Object -Average).Average)
-        Write-DobbexLog ("Ping: Avg {0}ms | Min {1}ms | Max {2}ms | Jitter {3}ms | Loss {4}%" -f $avg, $min, $max, ($max - $min), [int](($lost / $Count) * 100)) 'OK'
+        $jit = $max - $min
+        $lossPct = [int](($lost / $Count) * 100)
+        Write-DobbexLog ("Ping: Avg {0}ms | Min {1}ms | Max {2}ms | Jitter {3}ms | Loss {4}%" -f $avg, $min, $max, $jit, $lossPct) 'OK'
+        return [PSCustomObject]@{ Success = $true; Avg = $avg; Min = $min; Max = $max; Jitter = $jit; Loss = $lossPct }
     } else {
         Write-DobbexLog 'Ping timed out - check your internet connection.' 'WARN'
+        return [PSCustomObject]@{ Success = $false; Avg = 999; Min = 0; Max = 0; Jitter = 0; Loss = 100 }
     }
 }
 
@@ -1508,7 +1656,10 @@ function Invoke-DobbexSafeDebloat {
         'Microsoft.GetHelp', 'Microsoft.Getstarted', 'Microsoft.MicrosoftOfficeHub', 'Microsoft.YourPhone',
         'Microsoft.People', 'Microsoft.WindowsMaps', 'Microsoft.Office.OneNote', 'Microsoft.MSPaint',
         'Microsoft.549981C3F5F10', 'Clipchamp.Clipchamp', 'Microsoft.ZuneVideo', 'Microsoft.ZuneMusic',
-        'Microsoft.Todos', 'Microsoft.PowerAutomateDesktop', 'Disney.37853FC22B2CE', 'BytedancePte.Ltd.TikTok'
+        'Microsoft.Todos', 'Microsoft.PowerAutomateDesktop', 'Disney.37853FC22B2CE', 'BytedancePte.Ltd.TikTok',
+        'SpotifyAB.SpotifyMusic', 'FACEBOOK.FACEBOOK', 'Facebook.InstagramBeta', 'Microsoft.Messaging',
+        'Microsoft.OneConnect', 'Microsoft.Print3D', 'Microsoft.Wallet', 'Microsoft.Whiteboard',
+        'Microsoft.Advertising.Xaml', 'Microsoft.WindowsAlarms', 'Microsoft.WindowsSoundRecorder'
     )
     $removed = 0
     foreach ($pat in $bloat) {
@@ -1516,6 +1667,17 @@ function Invoke-DobbexSafeDebloat {
             try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop; $removed++ } catch { }
         }
     }
+    try {
+        $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue)
+        foreach ($pp in $prov) {
+            foreach ($pat in $bloat) {
+                if ($pp.DisplayName -like $pat) {
+                    try { Remove-AppxProvisionedPackage -Online -PackageName $pp.PackageName -ErrorAction SilentlyContinue | Out-Null } catch { }
+                    break
+                }
+            }
+        }
+    } catch { }
     Write-DobbexLog ("Removed {0} bloatware app(s)." -f $removed) 'OK'
     return $removed
 }
@@ -1523,34 +1685,46 @@ function Invoke-DobbexSafeDebloat {
 function Invoke-DobbexTelemetryPrivacy {
     Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_Privacy' | Out-Null
     Start-DobbexBackupSession -Label 'Privacy' | Out-Null
-    Write-DobbexLog 'Disabling Windows telemetry, ads & Edge background startup...' 'STEP'
+    Write-DobbexLog 'Disabling Windows telemetry, ads, Feeds & browser background processes...' 'STEP'
 
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name 'AllowTelemetry' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection' -Name 'AllowTelemetry' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableSoftLanding' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' -Name 'Enabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' -Name 'TailoredExperiencesWithDiagnosticDataEnabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'EnableActivityFeed' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'PublishUserActivities' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'BackgroundModeEnabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'BackgroundModeEnabled' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave' -Name 'BackgroundModeEnabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -Name 'AllowCortana' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' -Name 'DisableSearchBoxSuggestions' -Value 1 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds' -Name 'ShellFeedsTaskbarViewMode' -Value 2 -Type DWord | Out-Null
 
     $cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
-    foreach ($v in @('SubscribedContent-338388Enabled', 'SubscribedContent-338389Enabled', 'SubscribedContent-353694Enabled', 'SystemPaneSuggestionsEnabled', 'SilentInstalledAppsEnabled', 'SoftLandingEnabled')) {
+    foreach ($v in @('SubscribedContent-338388Enabled', 'SubscribedContent-338389Enabled', 'SubscribedContent-353694Enabled', 'SubscribedContent-353696Enabled', 'SystemPaneSuggestionsEnabled', 'SilentInstalledAppsEnabled', 'SoftLandingEnabled', 'RotatingLockScreenOverlayEnabled')) {
         Set-DobbexRegistry -Path $cdm -Name $v -Value 0 -Type DWord | Out-Null
     }
 
     foreach ($t in @(
         @{ P = '\Microsoft\Windows\Application Experience\'; N = 'Microsoft Compatibility Appraiser' },
         @{ P = '\Microsoft\Windows\Application Experience\'; N = 'ProgramDataUpdater' },
+        @{ P = '\Microsoft\Windows\Application Experience\'; N = 'StartupAppTask' },
+        @{ P = '\Microsoft\Windows\Autochk\'; N = 'Proxy' },
         @{ P = '\Microsoft\Windows\Customer Experience Improvement Program\'; N = 'Consolidator' },
         @{ P = '\Microsoft\Windows\Customer Experience Improvement Program\'; N = 'UsbCeip' },
+        @{ P = '\Microsoft\Windows\Feedback\Siuf\'; N = 'DmClient' },
+        @{ P = '\Microsoft\Windows\Feedback\Siuf\'; N = 'DmClientOnScenarioDownload' },
+        @{ P = '\Microsoft\Windows\Maps\'; N = 'MapsToastTask' },
+        @{ P = '\Microsoft\Windows\Maps\'; N = 'MapsUpdateTask' },
         @{ P = '\Microsoft\Windows\Windows Error Reporting\'; N = 'QueueReporting' }
     )) { Set-DobbexScheduledTaskState -TaskPath $t.P -TaskName $t.N -Disable $true | Out-Null }
 
     Save-DobbexBackup
-    Write-DobbexLog 'Telemetry, ads & browser background processes disabled.' 'OK'
+    Write-DobbexLog 'Telemetry, ads, Feeds & browser background processes disabled.' 'OK'
 }
 
 function Add-DobbexTelemetryHosts {
@@ -1565,7 +1739,8 @@ function Add-DobbexTelemetryHosts {
     )
     try {
         Remove-DobbexTelemetryHosts -Silent | Out-Null
-        $existing = if (Test-Path -LiteralPath $hostsPath) { Get-Content -LiteralPath $hostsPath -Raw -ErrorAction SilentlyContinue } else { '' }
+        $existing = ''
+        if (Test-Path -LiteralPath $hostsPath) { $existing = Get-Content -LiteralPath $hostsPath -Raw -ErrorAction SilentlyContinue }
         $sb = New-Object System.Text.StringBuilder
         if ($existing) { [void]$sb.Append($existing.TrimEnd()); [void]$sb.Append("`r`n`r`n") }
         [void]$sb.Append("# DOBBEX-HEX-START`r`n")
@@ -1615,6 +1790,9 @@ function Invoke-DobbexInputLatency {
     Set-DobbexRegistry -Path $mmG -Name 'Scheduling Category' -Value 'High' -Type String | Out-Null
     Set-DobbexRegistry -Path $mmG -Name 'SFIO Priority' -Value 'High' -Type String | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'MenuShowDelay' -Value '0' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'AutoEndTasks' -Value '1' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'HungAppTimeout' -Value '1000' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'WaitToKillAppTimeout' -Value '2000' -Type String | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize' -Name 'StartupDelayInMSec' -Value 0 -Type DWord | Out-Null
 
     if ($IncludeVisuals) {
@@ -1671,7 +1849,9 @@ function Set-DobbexFeatureToggle {
         else         { Set-DobbexService -Name $sn -StartupType Disabled -StopNow | Out-Null }
     }
     Save-DobbexBackup
-    Write-DobbexLog ("{0} -> {1}." -f $Feature, $(if ($Enable) { 'Enabled' } else { 'Disabled' })) 'OK'
+    $featState = 'Disabled'
+    if ($Enable) { $featState = 'Enabled' }
+    Write-DobbexLog ("{0} -> {1}." -f $Feature, $featState) 'OK'
 }
 
 function Restore-DobbexDefaultServices {
@@ -1737,16 +1917,18 @@ function Get-DobbexLiveToggleStates {
 function Set-DobbexLiveToggle {
     param([string]$ToggleKey, [bool]$Enabled)
     Invoke-DobbexEnsureRestorePoint -Description ("DOBBEX_HEX_{0}" -f $ToggleKey) | Out-Null
+    $on1 = 0; $off1 = 1
+    if ($Enabled) { $on1 = 1; $off1 = 0 }
     switch ($ToggleKey) {
-        'GameMode'             { $v = if ($Enabled) { 1 } else { 0 }; Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AllowAutoGameMode' -Value $v -Type DWord | Out-Null; Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled' -Value $v -Type DWord | Out-Null }
+        'GameMode'             { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AllowAutoGameMode' -Value $on1 -Type DWord | Out-Null; Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled' -Value $on1 -Type DWord | Out-Null }
         'DisableGameDvr'       { Set-DobbexGameDvrAndMode -Optimize $Enabled }
         'Hags'                 { Set-DobbexHags -Enable $Enabled }
         'DisableMpo'           { Set-DobbexMpo -DisableMpo $Enabled }
-        'DarkTheme'            { $lv = if ($Enabled) { 0 } else { 1 }; Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -Value $lv -Type DWord | Out-Null; Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'SystemUsesLightTheme' -Value $lv -Type DWord | Out-Null }
-        'ShowFileExt'          { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'HideFileExt' -Value $(if ($Enabled) { 0 } else { 1 }) -Type DWord | Out-Null }
-        'DisableTransparency'  { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'EnableTransparency' -Value $(if ($Enabled) { 0 } else { 1 }) -Type DWord | Out-Null }
-        'DisableBgApps'        { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value $(if ($Enabled) { 1 } else { 0 }) -Type DWord | Out-Null }
-        'DisablePowerThrottle' { Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value $(if ($Enabled) { 1 } else { 0 }) -Type DWord | Out-Null }
+        'DarkTheme'            { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -Value $off1 -Type DWord | Out-Null; Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'SystemUsesLightTheme' -Value $off1 -Type DWord | Out-Null }
+        'ShowFileExt'          { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'HideFileExt' -Value $off1 -Type DWord | Out-Null }
+        'DisableTransparency'  { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'EnableTransparency' -Value $off1 -Type DWord | Out-Null }
+        'DisableBgApps'        { Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value $on1 -Type DWord | Out-Null }
+        'DisablePowerThrottle' { Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value $on1 -Type DWord | Out-Null }
         'DisableWinUpdate'     { Set-DobbexFeatureToggle -Feature WindowsUpdate -Enable (-not $Enabled) }
         'DisableXboxSvc'       { Set-DobbexFeatureToggle -Feature Xbox          -Enable (-not $Enabled) }
         'DisablePrint'         { Set-DobbexFeatureToggle -Feature Print         -Enable (-not $Enabled) }
@@ -1755,7 +1937,9 @@ function Set-DobbexLiveToggle {
         'DisableSearch'        { Set-DobbexFeatureToggle -Feature WindowsSearch -Enable (-not $Enabled) }
     }
     Save-DobbexBackup
-    Write-DobbexLog ("Switch '{0}' -> {1}." -f $ToggleKey, $(if ($Enabled) { 'ON' } else { 'OFF' })) 'OK'
+    $stLabel = 'OFF'
+    if ($Enabled) { $stLabel = 'ON' }
+    Write-DobbexLog ("Switch '{0}' -> {1}." -f $ToggleKey, $stLabel) 'OK'
 }
 
 function Invoke-DobbexSelectedTweaks {
@@ -1771,14 +1955,14 @@ function Invoke-DobbexSelectedTweaks {
         Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_CustomOptimize' | Out-Null
 
         # Deduplicate overlapping parent/child tweaks
-        $keys = New-Object System.Collections.Generic.List[string]
-        foreach ($k in $SelectedKeys) {
+        $keys = New-Object System.Collections.ArrayList
+        foreach ($k in @($SelectedKeys)) {
             if ($k -eq 'PowerPlan' -and ($SelectedKeys -contains 'CpuOptimize')) { continue }
             if ($k -eq 'CpuPriority38' -and ($SelectedKeys -contains 'CpuOptimize')) { continue }
             if ($k -eq 'GpuMsiMode' -and ($SelectedKeys -contains 'GpuOptimize')) { continue }
             if ($k -eq 'GameModeDvr' -and ($SelectedKeys -contains 'GpuOptimize')) { continue }
             if ($k -eq 'ServicesSafe' -and (($SelectedKeys -contains 'ServicesComp') -or ($SelectedKeys -contains 'BackgroundReduce'))) { continue }
-            $keys.Add($k)
+            [void]$keys.Add($k)
         }
 
         $tot = [Math]::Max(1, $keys.Count)
@@ -1911,9 +2095,11 @@ function Reset-DobbexWindowsDefaults {
         Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments '/setactive 381b4222-f694-41f0-9685-ff5bb260df2e' -TimeoutSeconds 8 | Out-Null
         Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/deletevalue disabledynamictick' -TimeoutSeconds 8 | Out-Null
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 2 -Type DWord | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'IRQ8Priority' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'GlobalTimerResolutionRequests' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'CoalescingTimerDisabled' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' -Name 'OverlayMinFPS' | Out-Null
 
         Set-DobbexProgress -Percent 50 -Status 'Restoring graphics, RAM & privacy defaults...' -Force
         Set-DobbexGameDvrAndMode -Optimize $false
@@ -1927,9 +2113,14 @@ function Reset-DobbexWindowsDefaults {
         Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' -Name 'VisualFXSetting' -Value 0 -Type DWord | Out-Null
         Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value 0 -Type DWord | Out-Null
         Set-DobbexRegistry -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseSpeed' -Value '1' -Type String | Out-Null
+        Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'AutoEndTasks' -Value '0' -Type String | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'BackgroundModeEnabled' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'BackgroundModeEnabled' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave' -Name 'BackgroundModeEnabled' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableWindowsConsumerFeatures' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' -Name 'DisableSearchBoxSuggestions' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds' -Name 'ShellFeedsTaskbarViewMode' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' | Out-Null
         Remove-DobbexTelemetryHosts -Silent | Out-Null
 
@@ -1967,10 +2158,17 @@ function Start-DobbexWpfGui {
         return $false
     }
 
-    # Instant pre-launch scan (~40ms, zero WMI stalls!) so UI opens ALREADY POPULATED - never stuck on Scanning!
-    $initProfile = Get-DobbexSystemProfile
-    $initAi      = Invoke-DobbexAiAnalysis -Profile $initProfile
-    $initToggles = Get-DobbexLiveToggleStates
+    # Instant pre-launch scan (~40ms, zero WMI stalls!) with full error capture so UI NEVER stays blank!
+    $initErr = ''
+    $initProfile = $null; $initAi = $null; $initToggles = $null
+    try {
+        $initProfile = Get-DobbexSystemProfile
+        $initAi      = Invoke-DobbexAiAnalysis -Profile $initProfile
+        $initToggles = Get-DobbexLiveToggleStates
+    } catch {
+        $initErr = $_.Exception.Message
+        Write-DobbexLog ("Startup scan notice: {0}" -f $initErr) 'WARN'
+    }
 
     [string]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -1987,7 +2185,7 @@ function Start-DobbexWpfGui {
         TextOptions.TextFormattingMode="Display">
 
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="42" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
@@ -2365,8 +2563,8 @@ function Start-DobbexWpfGui {
                 <RowDefinition Height="32"/>
             </Grid.RowDefinitions>
 
-            <!-- TOP NATIVE TITLE BAR -->
-            <Grid Grid.Row="0" Background="{DynamicResource BgChrome}">
+            <!-- TOP NATIVE TITLE BAR (DRAGGABLE + DOUBLE-CLICK MAXIMIZE) -->
+            <Grid x:Name="TitleBar" Grid.Row="0" Background="{DynamicResource BgChrome}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
@@ -2552,9 +2750,12 @@ function Start-DobbexWpfGui {
                                         <!-- Memory Gauge -->
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="13,11">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,6">
-                                                    <TextBlock Text="MEMORY (RAM)" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold"/>
-                                                    <TextBlock x:Name="Meter_RamPct" Text="0%" Foreground="{DynamicResource TxtPrimary}" FontSize="11.5" FontWeight="Bold" HorizontalAlignment="Right"/>
+                                                <Grid Margin="0,0,0,7">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Path Data="M 2,4 L 14,4 L 14,12 L 2,12 Z M 5,2 L 5,4 M 8,2 L 8,4 M 11,2 L 11,4 M 5,12 L 5,14 M 8,12 L 8,14 M 11,12 L 11,14" Stroke="{DynamicResource ToggleOnBrush}" StrokeThickness="1.3" Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="MEMORY (RAM)" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="Meter_RamPct" Text="0%" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="Meter_RamBar" Style="{StaticResource VisualMeter}" Maximum="100" Value="0" Margin="0,0,0,7"/>
                                                 <TextBlock x:Name="Meter_RamSub" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" TextTrimming="CharacterEllipsis"/>
@@ -2564,9 +2765,12 @@ function Start-DobbexWpfGui {
                                         <!-- Storage Gauge -->
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="13,11">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,6">
-                                                    <TextBlock Text="SYSTEM DRIVE (C:)" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold"/>
-                                                    <TextBlock x:Name="Meter_DiskPct" Text="0%" Foreground="{DynamicResource TxtPrimary}" FontSize="11.5" FontWeight="Bold" HorizontalAlignment="Right"/>
+                                                <Grid Margin="0,0,0,7">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Path Data="M 2,3 L 14,3 L 14,13 L 2,13 Z M 2,9.5 L 14,9.5 M 11,11.2 L 12,11.2" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.3" Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="SYSTEM DRIVE (C:)" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="Meter_DiskPct" Text="0%" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="Meter_DiskBar" Style="{StaticResource VisualMeter}" Maximum="100" Value="0" Margin="0,0,0,7"/>
                                                 <TextBlock x:Name="Meter_DiskSub" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" TextTrimming="CharacterEllipsis"/>
@@ -2576,9 +2780,12 @@ function Start-DobbexWpfGui {
                                         <!-- Background Process Load Gauge -->
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="13,11">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,6">
-                                                    <TextBlock Text="BACKGROUND LOAD" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold"/>
-                                                    <TextBlock x:Name="Meter_ProcVal" Text="0" Foreground="{DynamicResource TxtPrimary}" FontSize="11.5" FontWeight="Bold" HorizontalAlignment="Right"/>
+                                                <Grid Margin="0,0,0,7">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Path Data="M 1,9 L 4.5,9 L 6.5,3 L 9.5,13 L 11.5,8 L 15,8" Stroke="{DynamicResource OkGreen}" StrokeThickness="1.4" Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="BACKGROUND LOAD" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="Meter_ProcVal" Text="0" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="Meter_ProcBar" Style="{StaticResource VisualMeter}" Maximum="220" Value="0" Margin="0,0,0,7"/>
                                                 <TextBlock x:Name="Meter_ProcSub" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" TextTrimming="CharacterEllipsis"/>
@@ -2588,9 +2795,12 @@ function Start-DobbexWpfGui {
                                         <!-- Graphics & Power Card -->
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="13,11">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
-                                                    <TextBlock Text="GRAPHICS &amp; POWER" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold"/>
-                                                    <TextBlock x:Name="Meter_ScanMs" Text="0 ms" Foreground="{DynamicResource ToggleOnBrush}" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                                <Grid Margin="0,0,0,5">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Path Data="M 2,3 L 14,3 L 14,11 L 2,11 Z M 6,13.5 L 10,13.5 M 8,11 L 8,13.5" Stroke="{DynamicResource WarnAmber}" StrokeThickness="1.3" Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="GRAPHICS &amp; POWER" Foreground="{DynamicResource TxtMuted}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="Meter_ScanMs" Text="0 ms" Foreground="{DynamicResource ToggleOnBrush}" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
                                                 <TextBlock x:Name="Meter_GpuName" Text="..." Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,1,0,3"/>
                                                 <TextBlock x:Name="Meter_PowerSub" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" TextTrimming="CharacterEllipsis"/>
@@ -2606,103 +2816,129 @@ function Start-DobbexWpfGui {
                                     <UniformGrid Columns="3" Margin="-5,0,-5,12">
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
+                                                <Grid Margin="0,0,0,5">
                                                     <StackPanel Orientation="Horizontal">
                                                         <Ellipse x:Name="ChkDot_0" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                                         <TextBlock x:Name="ChkTitle_0" Text="Power Plan Speed" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="ChkStat_0" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
+                                                <ProgressBar x:Name="ChkBar_0" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_0" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
+                                                <Grid Margin="0,0,0,5">
                                                     <StackPanel Orientation="Horizontal">
                                                         <Ellipse x:Name="ChkDot_1" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                                         <TextBlock x:Name="ChkTitle_1" Text="Game Mode &amp; Capture" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="ChkStat_1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
+                                                <ProgressBar x:Name="ChkBar_1" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_1" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
+                                                <Grid Margin="0,0,0,5">
                                                     <StackPanel Orientation="Horizontal">
                                                         <Ellipse x:Name="ChkDot_2" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                                         <TextBlock x:Name="ChkTitle_2" Text="Background Apps" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="ChkStat_2" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
+                                                <ProgressBar x:Name="ChkBar_2" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_2" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
+                                                <Grid Margin="0,0,0,5">
                                                     <StackPanel Orientation="Horizontal">
                                                         <Ellipse x:Name="ChkDot_3" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                                         <TextBlock x:Name="ChkTitle_3" Text="Telemetry &amp; Disk Load" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="ChkStat_3" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
+                                                <ProgressBar x:Name="ChkBar_3" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_3" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
+                                                <Grid Margin="0,0,0,5">
                                                     <StackPanel Orientation="Horizontal">
                                                         <Ellipse x:Name="ChkDot_4" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                                         <TextBlock x:Name="ChkTitle_4" Text="Network Latency" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="ChkStat_4" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
+                                                <ProgressBar x:Name="ChkBar_4" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_4" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
-                                                <Grid Margin="0,0,0,4">
+                                                <Grid Margin="0,0,0,5">
                                                     <StackPanel Orientation="Horizontal">
                                                         <Ellipse x:Name="ChkDot_5" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                                         <TextBlock x:Name="ChkTitle_5" Text="CPU &amp; GPU Response" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="ChkStat_5" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                                 </Grid>
+                                                <ProgressBar x:Name="ChkBar_5" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_5" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                     </UniformGrid>
 
-                                    <!-- 4 QUICK 1-CLICK ACTIONS -->
+                                    <!-- 4 QUICK 1-CLICK ACTIONS WITH GRAPHICAL ICONS -->
                                     <TextBlock Text="Quick 1-Click Actions" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
                                     <UniformGrid Columns="4" Margin="-5,0,-5,0">
                                         <Button x:Name="Btn_QuickBg" Style="{StaticResource CardBtn}">
-                                            <StackPanel>
-                                                <TextBlock Text="Trim Background Apps" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Stop idle tasks &amp; speed up CPU" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,2,0,0"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                                    <Path Data="M 3,12 L 6,12 L 8,5 L 11,14 L 13,9 L 15,9" Stroke="{DynamicResource ToggleOnBrush}" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Trim Background" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Stop idle tasks &amp; lag" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_QuickRam" Style="{StaticResource CardBtn}">
-                                            <StackPanel>
-                                                <TextBlock Text="Free Up RAM Now" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Clear unused standby memory" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,2,0,0"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                                    <Path Data="M 3,5 L 15,5 L 15,13 L 3,13 Z M 6,3 L 6,5 M 9,3 L 9,5 M 12,3 L 12,5" Stroke="{DynamicResource OkGreen}" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Free Up RAM" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Purge standby memory" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_QuickClean" Style="{StaticResource CardBtn}">
-                                            <StackPanel>
-                                                <TextBlock Text="Clean Junk &amp; Shaders" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Remove Temp &amp; GPU cache files" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,2,0,0"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                                    <Path Data="M 4,6 L 14,6 M 5.5,6 L 6.5,15 L 11.5,15 L 12.5,6 M 7,4 L 11,4" Stroke="{DynamicResource WarnAmber}" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Clean Shaders" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Temp &amp; GPU caches" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_QuickPlan" Style="{StaticResource CardBtn}">
-                                            <StackPanel>
-                                                <TextBlock Text="Fast Power Plan" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Activate DOBBEX Performance Plan" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,2,0,0"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                                    <Path Data="M 10,2 L 4,10 L 9,10 L 8,16 L 14,8 L 9,8 Z" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Fast Power Plan" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="DOBBEX Performance" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Button>
                                     </UniformGrid>
@@ -2867,6 +3103,37 @@ function Start-DobbexWpfGui {
                                         </StackPanel>
                                     </Grid>
 
+                                    <!-- Live Visual Ping & Jitter Meter -->
+                                    <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="14,12">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Margin="0,0,26,0">
+                                                <TextBlock Text="AVG PING" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="Net_PingAvg" Text="-- ms" Foreground="{DynamicResource TxtPrimary}" FontSize="18" FontWeight="Bold"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="0,0,26,0">
+                                                <TextBlock Text="JITTER" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="Net_PingJitter" Text="-- ms" Foreground="{DynamicResource ToggleOnBrush}" FontSize="18" FontWeight="Bold"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Margin="0,0,26,0">
+                                                <TextBlock Text="PACKET LOSS" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="Net_PingLoss" Text="--%" Foreground="{DynamicResource OkGreen}" FontSize="18" FontWeight="Bold"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                                <Grid Margin="0,0,0,5">
+                                                    <TextBlock Text="CONNECTION QUALITY" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                    <TextBlock x:Name="Net_PingQual" Text="Click Live Ping Test to measure" Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                                <ProgressBar x:Name="Net_PingBar" Style="{StaticResource VisualMeter}" Maximum="100" Value="0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+
                                     <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -2950,6 +3217,23 @@ function Start-DobbexWpfGui {
                                         </Button>
                                         <Button x:Name="Btn_PlanSaver" Style="{StaticResource CardBtn}">
                                             <StackPanel><TextBlock Text="Power Saver" Foreground="{DynamicResource TxtPrimary}" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Maximum laptop battery life" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                        </Button>
+                                    </UniformGrid>
+
+                                    <!-- CPU Scheduler Priority Presets (Win32PrioritySeparation) -->
+                                    <TextBlock Text="CPU Foreground Scheduler Preset (Win32PrioritySeparation)" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                    <UniformGrid Columns="4" Margin="-5,0,-5,12">
+                                        <Button x:Name="Btn_Prio38" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="38 (0x26) Recommended" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Smoothest frametimes &amp; low input lag" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Prio42" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="42 (0x2A) Snappy Input" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Short fixed quantum for instant response" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Prio26" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="26 (0x1A) Max Throughput" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Longer slices for higher average FPS" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Prio2" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="2 (0x02) Win10 Default" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Standard Windows 10 stock scheduler" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
                                         </Button>
                                     </UniformGrid>
 
@@ -3144,7 +3428,7 @@ function Start-DobbexWpfGui {
 
     $ctrl = @{}
     $names = @(
-        'RootBorder', 'Hdr_RestoreDot', 'Hdr_RestoreText', 'Hdr_OsText', 'Btn_ThemeToggle',
+        'RootBorder', 'TitleBar', 'Hdr_RestoreDot', 'Hdr_RestoreText', 'Hdr_OsText', 'Btn_ThemeToggle',
         'Btn_Minimize', 'Btn_MaxRestore', 'Btn_Close',
         'RailCol', 'Btn_ToggleRail', 'Btn_RailRefresh',
         'Lbl_Collapse', 'Lbl_Home', 'Lbl_Optimize', 'Lbl_Network', 'Lbl_Tools', 'Lbl_Backup', 'Lbl_Terms', 'Lbl_Refresh',
@@ -3158,12 +3442,12 @@ function Start-DobbexWpfGui {
         'Meter_ProcVal', 'Meter_ProcBar', 'Meter_ProcSub',
         'Meter_ScanMs', 'Meter_GpuName', 'Meter_PowerSub',
         'Home_CheckSummary',
-        'ChkDot_0', 'ChkTitle_0', 'ChkStat_0', 'ChkHint_0',
-        'ChkDot_1', 'ChkTitle_1', 'ChkStat_1', 'ChkHint_1',
-        'ChkDot_2', 'ChkTitle_2', 'ChkStat_2', 'ChkHint_2',
-        'ChkDot_3', 'ChkTitle_3', 'ChkStat_3', 'ChkHint_3',
-        'ChkDot_4', 'ChkTitle_4', 'ChkStat_4', 'ChkHint_4',
-        'ChkDot_5', 'ChkTitle_5', 'ChkStat_5', 'ChkHint_5',
+        'ChkDot_0', 'ChkTitle_0', 'ChkStat_0', 'ChkHint_0', 'ChkBar_0',
+        'ChkDot_1', 'ChkTitle_1', 'ChkStat_1', 'ChkHint_1', 'ChkBar_1',
+        'ChkDot_2', 'ChkTitle_2', 'ChkStat_2', 'ChkHint_2', 'ChkBar_2',
+        'ChkDot_3', 'ChkTitle_3', 'ChkStat_3', 'ChkHint_3', 'ChkBar_3',
+        'ChkDot_4', 'ChkTitle_4', 'ChkStat_4', 'ChkHint_4', 'ChkBar_4',
+        'ChkDot_5', 'ChkTitle_5', 'ChkStat_5', 'ChkHint_5', 'ChkBar_5',
         'Btn_QuickBg', 'Btn_QuickRam', 'Btn_QuickClean', 'Btn_QuickPlan',
         'Txt_SearchTweaks', 'Btn_ApplySelected', 'Btn_AutoPickBest', 'Btn_ClearSelected', 'Btn_UndoSelected',
         'Opt_PowerPlan', 'Opt_CpuOptimize', 'Opt_CpuPriority38', 'Opt_GpuOptimize', 'Opt_GpuMsiMode', 'Opt_GameModeDvr',
@@ -3173,11 +3457,12 @@ function Start-DobbexWpfGui {
         'Tog_GameMode', 'Tog_DisableGameDvr', 'Tog_Hags', 'Tog_DisableMpo', 'Tog_DarkTheme', 'Tog_ShowFileExt',
         'Tog_DisableTransparency', 'Tog_DisableBgApps', 'Tog_DisablePowerThrottle', 'Tog_DisableWinUpdate',
         'Tog_DisableXboxSvc', 'Tog_DisablePrint', 'Tog_DisableBluetooth', 'Tog_DisableRdp', 'Tog_DisableSearch',
-        'Btn_NetOpt', 'Btn_NetPing', 'Btn_NetRepair', 'Net_BenchSummary', 'Btn_NetBench',
+        'Btn_NetOpt', 'Btn_NetPing', 'Btn_NetRepair', 'Net_PingAvg', 'Net_PingJitter', 'Net_PingLoss', 'Net_PingQual', 'Net_PingBar', 'Net_BenchSummary', 'Btn_NetBench',
         'Btn_Dns_Cloudflare', 'Btn_Dns_Google', 'Btn_Dns_Quad9', 'Btn_Dns_OpenDNS', 'Btn_Dns_AdGuard', 'Btn_Dns_AutoDHCP',
         'DnsMs_Cloudflare', 'DnsMs_Google', 'DnsMs_Quad9', 'DnsMs_OpenDNS', 'DnsMs_AdGuard',
         'DnsBar_Cloudflare', 'DnsBar_Google', 'DnsBar_Quad9', 'DnsBar_OpenDNS', 'DnsBar_AdGuard',
         'Btn_PlanDobbex', 'Btn_PlanHigh', 'Btn_PlanBalanced', 'Btn_PlanSaver',
+        'Btn_Prio38', 'Btn_Prio42', 'Btn_Prio26', 'Btn_Prio2',
         'Btn_ToolRam', 'Btn_ToolClean', 'Btn_ToolCleanAll',
         'Btn_ToolRepair', 'Btn_ToolStartup', 'Btn_ToolUnblockHosts', 'Btn_ToolRestoreSvcs',
         'Bk_ListBox', 'Btn_BkCreateRp', 'Btn_BkRestore', 'Btn_BkFolder', 'Btn_BkReset',
@@ -3194,43 +3479,50 @@ function Start-DobbexWpfGui {
     $Script:IsLightTheme         = $false
 
     $bc = New-Object System.Windows.Media.BrushConverter
-    $brBlue   = $bc.ConvertFrom('#3B82F6')
-    $brSky    = $bc.ConvertFrom('#38BDF8')
-    $brGreen  = $bc.ConvertFrom('#22C55E')
-    $brAmber  = $bc.ConvertFrom('#F59E0B')
-    $brRed    = $bc.ConvertFrom('#EF4444')
+    [System.Windows.Media.Brush]$brBlue   = $bc.ConvertFromString('#3B82F6')
+    [System.Windows.Media.Brush]$brSky    = $bc.ConvertFromString('#38BDF8')
+    [System.Windows.Media.Brush]$brGreen  = $bc.ConvertFromString('#22C55E')
+    [System.Windows.Media.Brush]$brAmber  = $bc.ConvertFromString('#F59E0B')
+    [System.Windows.Media.Brush]$brRed    = $bc.ConvertFromString('#EF4444')
 
     # Dark Graphite <-> Soft Slate Light Gray Theme Switcher (WCAG AA contrast in both themes)
     $applyTheme = {
         param([bool]$Light)
-        $Script:IsLightTheme = $Light
-        if ($Light) {
-            $window.Resources['BgChrome']       = $bc.ConvertFrom('#E5E7EB')
-            $window.Resources['BgCanvas']       = $bc.ConvertFrom('#F3F4F6')
-            $window.Resources['BgSurface']      = $bc.ConvertFrom('#FFFFFF')
-            $window.Resources['BgSubtle']       = $bc.ConvertFrom('#ECEEF2')
-            $window.Resources['BgHover']        = $bc.ConvertFrom('#E2E6ED')
-            $window.Resources['BorderHairline'] = $bc.ConvertFrom('#D1D5DB')
-            $window.Resources['BorderStrong']   = $bc.ConvertFrom('#9CA3AF')
-            $window.Resources['TxtPrimary']     = $bc.ConvertFrom('#111827')
-            $window.Resources['TxtSecondary']   = $bc.ConvertFrom('#4B5563')
-            $window.Resources['TxtMuted']       = $bc.ConvertFrom('#6B7280')
-            $ctrl['Btn_ThemeToggle'].Content    = 'Dark Gray'
-        } else {
-            $window.Resources['BgChrome']       = $bc.ConvertFrom('#121417')
-            $window.Resources['BgCanvas']       = $bc.ConvertFrom('#181B20')
-            $window.Resources['BgSurface']      = $bc.ConvertFrom('#20242B')
-            $window.Resources['BgSubtle']       = $bc.ConvertFrom('#15181D')
-            $window.Resources['BgHover']        = $bc.ConvertFrom('#292F38')
-            $window.Resources['BorderHairline'] = $bc.ConvertFrom('#2D333E')
-            $window.Resources['BorderStrong']   = $bc.ConvertFrom('#3E4756')
-            $window.Resources['TxtPrimary']     = $bc.ConvertFrom('#F3F4F6')
-            $window.Resources['TxtSecondary']   = $bc.ConvertFrom('#9CA3AF')
-            $window.Resources['TxtMuted']       = $bc.ConvertFrom('#6B7280')
-            $ctrl['Btn_ThemeToggle'].Content    = 'Light Gray'
-        }
+        try {
+            $Script:IsLightTheme = $Light
+            if ($Light) {
+                $window.Resources['BgChrome']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#E5E7EB')
+                $window.Resources['BgCanvas']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#F3F4F6')
+                $window.Resources['BgSurface']      = [System.Windows.Media.Brush]$bc.ConvertFromString('#FFFFFF')
+                $window.Resources['BgSubtle']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#ECEEF2')
+                $window.Resources['BgHover']        = [System.Windows.Media.Brush]$bc.ConvertFromString('#E2E6ED')
+                $window.Resources['BorderHairline'] = [System.Windows.Media.Brush]$bc.ConvertFromString('#D1D5DB')
+                $window.Resources['BorderStrong']   = [System.Windows.Media.Brush]$bc.ConvertFromString('#9CA3AF')
+                $window.Resources['TxtPrimary']     = [System.Windows.Media.Brush]$bc.ConvertFromString('#111827')
+                $window.Resources['TxtSecondary']   = [System.Windows.Media.Brush]$bc.ConvertFromString('#4B5563')
+                $window.Resources['TxtMuted']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#6B7280')
+                $ctrl['Btn_ThemeToggle'].Content    = 'Dark Gray'
+            } else {
+                $window.Resources['BgChrome']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#121417')
+                $window.Resources['BgCanvas']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#181B20')
+                $window.Resources['BgSurface']      = [System.Windows.Media.Brush]$bc.ConvertFromString('#20242B')
+                $window.Resources['BgSubtle']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#15181D')
+                $window.Resources['BgHover']        = [System.Windows.Media.Brush]$bc.ConvertFromString('#292F38')
+                $window.Resources['BorderHairline'] = [System.Windows.Media.Brush]$bc.ConvertFromString('#2D333E')
+                $window.Resources['BorderStrong']   = [System.Windows.Media.Brush]$bc.ConvertFromString('#3E4756')
+                $window.Resources['TxtPrimary']     = [System.Windows.Media.Brush]$bc.ConvertFromString('#F3F4F6')
+                $window.Resources['TxtSecondary']   = [System.Windows.Media.Brush]$bc.ConvertFromString('#9CA3AF')
+                $window.Resources['TxtMuted']       = [System.Windows.Media.Brush]$bc.ConvertFromString('#6B7280')
+                $ctrl['Btn_ThemeToggle'].Content    = 'Light Gray'
+            }
+        } catch { }
     }
-    $ctrl['Btn_ThemeToggle'].Add_Click({ & $applyTheme (-not $Script:IsLightTheme) })
+    $Script:ActivePage = 'Page_Home'
+    $ctrl['Btn_ThemeToggle'].Add_Click({
+        & $applyTheme (-not $Script:IsLightTheme)
+        & $switchPage $Script:ActivePage
+        & $renderAll
+    })
 
     # Live Console State Badge Helper
     $setConsoleState = {
@@ -3241,19 +3533,19 @@ function Start-DobbexWpfGui {
             $ctrl['Console_Pct'].Text   = ("{0}%" -f $Pct)
             switch ($State) {
                 'OPTIMIZING' {
-                    $ctrl['Console_Pill'].Background = $bc.ConvertFrom('#1E293B')
+                    $ctrl['Console_Pill'].Background  = [System.Windows.Media.Brush]$bc.ConvertFromString('#1E293B')
                     $ctrl['Console_State'].Foreground = $brSky
                 }
                 'DONE' {
-                    $ctrl['Console_Pill'].Background = $bc.ConvertFrom('#132A1F')
+                    $ctrl['Console_Pill'].Background  = [System.Windows.Media.Brush]$bc.ConvertFromString('#132A1F')
                     $ctrl['Console_State'].Foreground = $brGreen
                 }
                 'ERROR' {
-                    $ctrl['Console_Pill'].Background = $bc.ConvertFrom('#2E1A1D')
+                    $ctrl['Console_Pill'].Background  = [System.Windows.Media.Brush]$bc.ConvertFromString('#2E1A1D')
                     $ctrl['Console_State'].Foreground = $brRed
                 }
                 default {
-                    $ctrl['Console_Pill'].Background = $bc.ConvertFrom('#162336')
+                    $ctrl['Console_Pill'].Background  = [System.Windows.Media.Brush]$bc.ConvertFromString('#162336')
                     $ctrl['Console_State'].Foreground = $brSky
                 }
             }
@@ -3275,7 +3567,8 @@ function Start-DobbexWpfGui {
         param([int]$Score)
         try {
             $c = [Math]::Max(1, [Math]::Min(100, $Score))
-            $deg = if ($c -ge 100) { 359.5 } else { ($c / 100.0) * 360.0 }
+            $deg = ($c / 100.0) * 360.0
+            if ($c -ge 100) { $deg = 359.5 }
             $rad = ($deg - 90.0) * [Math]::PI / 180.0
             $cx = 56.0; $cy = 56.0; $r = 48.0
             $ex = $cx + ($r * [Math]::Cos($rad))
@@ -3293,117 +3586,156 @@ function Start-DobbexWpfGui {
             $geom.Figures.Add($fig)
             $ctrl['Home_ScoreArc'].Data = $geom
 
-            $col = if ($Score -ge 90) { $brGreen } elseif ($Score -ge 75) { $brBlue } elseif ($Score -ge 55) { $brAmber } else { $brRed }
+            $col = $brRed
+            if ($Score -ge 90)     { $col = $brGreen }
+            elseif ($Score -ge 75) { $col = $brBlue }
+            elseif ($Score -ge 55) { $col = $brAmber }
             $ctrl['Home_ScoreArc'].Stroke       = $col
             $ctrl['Home_ScoreGrade'].Foreground = $col
         } catch { }
     }
 
     $renderAll = {
-        $p = $Script:SystemProfile
-        $a = $Script:AiPlan
-        if ($null -eq $p -or $null -eq $a) { return }
+        try {
+            $p = $Script:SystemProfile
+            $a = $Script:AiPlan
+            if ($null -eq $p -or $null -eq $a) { return }
 
-        if ($null -eq $Script:BaselineScore) {
-            $Script:BaselineScore     = $a.HealthScore
-            $Script:BaselineProcesses = $p.ProcessCount
-            $Script:BaselineFreeRamMB = $p.RamFreeMB
-        }
+            if ($null -eq $Script:BaselineScore) {
+                $Script:BaselineScore     = $a.HealthScore
+                $Script:BaselineProcesses = $p.ProcessCount
+                $Script:BaselineFreeRamMB = $p.RamFreeMB
+            }
 
-        $osTxt = if ($p.IsWin11) { "Win11 Build $($p.OsBuild)" } else { "Win10 $($p.OsDisplayVersion) (Build $($p.OsBuild))" }
-        $ctrl['Hdr_OsText'].Text = $osTxt
+            $osTxt = "Win10 $($p.OsDisplayVersion) (Build $($p.OsBuild))"
+            if ($p.IsWin11) { $osTxt = "Win11 Build $($p.OsBuild)" }
+            $ctrl['Hdr_OsText'].Text = $osTxt
 
-        # Hero Card
-        $ctrl['Home_ScoreNum'].Text      = [string]$a.HealthScore
-        $ctrl['Home_ScoreGrade'].Text    = $a.ScoreGrade
-        & $updateScoreRing $a.HealthScore
-        $ctrl['Home_ProfileTitle'].Text  = $a.ProfileTitle
-        $ctrl['Home_ProfileBadge'].Text  = $a.ProfileBadge
-        $ctrl['Home_HardwareLine'].Text  = ("{0} ({1}, {2} Threads)  |  {3} ({4} GB)  |  {5} GB RAM  |  {6}" -f $p.Cpu.DisplayName, $p.Cpu.GenLabel, $p.Cpu.Threads, $p.PrimaryGpu.Name, $p.PrimaryGpu.VramGB, $p.RamTotalGB, $p.DiskType)
+            # Hero Card
+            $ctrl['Home_ScoreNum'].Text      = [string]$a.HealthScore
+            $ctrl['Home_ScoreGrade'].Text    = [string]$a.ScoreGrade
+            & $updateScoreRing ([int]$a.HealthScore)
+            $ctrl['Home_ProfileTitle'].Text  = [string]$a.ProfileTitle
+            $ctrl['Home_ProfileBadge'].Text  = [string]$a.ProfileBadge
+            $ctrl['Home_HardwareLine'].Text  = ("{0} ({1}, {2} Threads)  |  {3} ({4} GB)  |  {5} GB RAM  |  {6}" -f $p.Cpu.DisplayName, $p.Cpu.GenLabel, $p.Cpu.Threads, $p.PrimaryGpu.Name, $p.PrimaryGpu.VramGB, $p.RamTotalGB, $p.DiskType)
 
-        # Before -> After Visual Boost Banner
-        $sGain = $a.HealthScore - $Script:BaselineScore
-        $pDrop = $Script:BaselineProcesses - $p.ProcessCount
-        $rGain = $p.RamFreeMB - $Script:BaselineFreeRamMB
-        if ($sGain -gt 0 -or $pDrop -gt 2 -or $rGain -ge 150) {
-            $parts = New-Object System.Collections.Generic.List[string]
-            if ($sGain -gt 0)   { $parts.Add(("Score: {0} -> {1} (+{2})" -f $Script:BaselineScore, $a.HealthScore, $sGain)) }
-            if ($pDrop -gt 0)   { $parts.Add(("Background Processes: {0} -> {1} (-{2})" -f $Script:BaselineProcesses, $p.ProcessCount, $pDrop)) }
-            if ($rGain -ge 100) { $parts.Add(("Free RAM: +{0} MB" -f $rGain)) }
-            $ctrl['Home_DiffText'].Text       = ("BOOST ACTIVE  |  " + ($parts -join '   |   '))
-            $ctrl['Home_DiffBanner'].Visibility = [System.Windows.Visibility]::Visible
-        } else {
-            $ctrl['Home_DiffBanner'].Visibility = [System.Windows.Visibility]::Collapsed
-        }
+            # Before -> After Visual Boost Banner
+            $sGain = $a.HealthScore - $Script:BaselineScore
+            $pDrop = $Script:BaselineProcesses - $p.ProcessCount
+            $rGain = $p.RamFreeMB - $Script:BaselineFreeRamMB
+            if ($sGain -gt 0 -or $pDrop -gt 2 -or $rGain -ge 150) {
+                $parts = New-Object System.Collections.ArrayList
+                if ($sGain -gt 0)   { [void]$parts.Add(("Score: {0} -> {1} (+{2})" -f $Script:BaselineScore, $a.HealthScore, $sGain)) }
+                if ($pDrop -gt 0)   { [void]$parts.Add(("Background Processes: {0} -> {1} (-{2})" -f $Script:BaselineProcesses, $p.ProcessCount, $pDrop)) }
+                if ($rGain -ge 100) { [void]$parts.Add(("Free RAM: +{0} MB" -f $rGain)) }
+                $ctrl['Home_DiffText'].Text       = ("BOOST ACTIVE  |  " + ($parts.ToArray() -join '   |   '))
+                $ctrl['Home_DiffBanner'].Visibility = [System.Windows.Visibility]::Visible
+            } else {
+                $ctrl['Home_DiffBanner'].Visibility = [System.Windows.Visibility]::Collapsed
+            }
 
-        # 4 Graphical Resource Meters
-        $ctrl['Meter_RamPct'].Text = ("{0}%" -f $p.RamUsedPct)
-        $ctrl['Meter_RamBar'].Value = $p.RamUsedPct
-        $ctrl['Meter_RamBar'].Foreground = if ($p.RamUsedPct -ge 80) { $brRed } elseif ($p.RamUsedPct -ge 65) { $brAmber } else { $brGreen }
-        $ctrl['Meter_RamSub'].Text = ("{0} MB free of {1} GB" -f $p.RamFreeMB, $p.RamTotalGB)
+            # 4 Graphical Resource Meters
+            $ctrl['Meter_RamPct'].Text = ("{0}%" -f $p.RamUsedPct)
+            $ctrl['Meter_RamBar'].Value = [double]$p.RamUsedPct
+            $ramBr = $brGreen
+            if ($p.RamUsedPct -ge 80) { $ramBr = $brRed } elseif ($p.RamUsedPct -ge 65) { $ramBr = $brAmber }
+            $ctrl['Meter_RamBar'].Foreground = $ramBr
+            $ctrl['Meter_RamSub'].Text = ("{0} MB free of {1} GB" -f $p.RamFreeMB, $p.RamTotalGB)
 
-        $ctrl['Meter_DiskPct'].Text = ("{0}%" -f $p.DiskUsedPct)
-        $ctrl['Meter_DiskBar'].Value = $p.DiskUsedPct
-        $ctrl['Meter_DiskBar'].Foreground = if ($p.DiskUsedPct -ge 88) { $brRed } elseif ($p.DiskUsedPct -ge 75) { $brAmber } else { $brBlue }
-        $ctrl['Meter_DiskSub'].Text = ("{0} GB free  ({1})" -f $p.DiskFreeGB, $p.DiskType)
+            $ctrl['Meter_DiskPct'].Text = ("{0}%" -f $p.DiskUsedPct)
+            $ctrl['Meter_DiskBar'].Value = [double]$p.DiskUsedPct
+            $diskBr = $brBlue
+            if ($p.DiskUsedPct -ge 88) { $diskBr = $brRed } elseif ($p.DiskUsedPct -ge 75) { $diskBr = $brAmber }
+            $ctrl['Meter_DiskBar'].Foreground = $diskBr
+            $ctrl['Meter_DiskSub'].Text = ("{0} GB free  ({1})" -f $p.DiskFreeGB, $p.DiskType)
 
-        $ctrl['Meter_ProcVal'].Text = ("{0} Active" -f $p.ProcessCount)
-        $ctrl['Meter_ProcBar'].Value = [Math]::Min(220, $p.ProcessCount)
-        $ctrl['Meter_ProcBar'].Foreground = if ($p.ProcessCount -ge 150) { $brAmber } else { $brGreen }
-        $ctrl['Meter_ProcSub'].Text = if ($p.ProcessCount -ge 150) { 'Heavy background load' } elseif ($p.ProcessCount -ge 110) { 'Moderate background load' } else { 'Light & responsive' }
+            $ctrl['Meter_ProcVal'].Text = ("{0} Active" -f $p.ProcessCount)
+            $ctrl['Meter_ProcBar'].Value = [double][Math]::Min(220, $p.ProcessCount)
+            $procBr = $brGreen; $procSub = 'Light & responsive'
+            if ($p.ProcessCount -ge 150) { $procBr = $brAmber; $procSub = 'Heavy background load' }
+            elseif ($p.ProcessCount -ge 110) { $procSub = 'Moderate background load' }
+            $ctrl['Meter_ProcBar'].Foreground = $procBr
+            $ctrl['Meter_ProcSub'].Text = $procSub
 
-        $ctrl['Meter_ScanMs'].Text   = ("{0} ms" -f $p.ScanMs)
-        $ctrl['Meter_GpuName'].Text  = $p.PrimaryGpu.Name
-        $ctrl['Meter_PowerSub'].Text = ("{0}  |  {1}" -f $p.ActivePowerPlanName, $p.NetworkType)
+            $ctrl['Meter_ScanMs'].Text   = ("{0} ms" -f $p.ScanMs)
+            $ctrl['Meter_GpuName'].Text  = [string]$p.PrimaryGpu.Name
+            $ctrl['Meter_PowerSub'].Text = ("{0}  |  {1}" -f $p.ActivePowerPlanName, $p.NetworkType)
 
-        # 6 Visual Bottleneck Checkup Cards
-        $bCnt = $a.BottleneckCount
-        $ctrl['Home_CheckSummary'].Text = if ($bCnt -eq 0) { 'All 6 checks optimal' } else { ("{0} area(s) can be optimized" -f $bCnt) }
-        $ctrl['Home_CheckSummary'].Foreground = if ($bCnt -eq 0) { $brGreen } else { $brAmber }
+            # 6 Visual Bottleneck Checkup Cards
+            $bCnt = [int]$a.BottleneckCount
+            $chkSumTxt = ("{0} area(s) can be optimized" -f $bCnt)
+            $chkSumBr  = $brAmber
+            if ($bCnt -eq 0) { $chkSumTxt = 'All 6 checks optimal'; $chkSumBr = $brGreen }
+            $ctrl['Home_CheckSummary'].Text       = $chkSumTxt
+            $ctrl['Home_CheckSummary'].Foreground = $chkSumBr
 
-        for ($i = 0; $i -lt 6 -and $i -lt $a.Checks.Count; $i++) {
-            $ck = $a.Checks[$i]
-            $ctrl["ChkDot_$i"].Fill   = if ($ck.Ok) { $brGreen } else { $brAmber }
-            $ctrl["ChkTitle_$i"].Text = $ck.Title
-            $ctrl["ChkStat_$i"].Text  = $ck.Status
-            $ctrl["ChkStat_$i"].Foreground = if ($ck.Ok) { $brGreen } else { $brAmber }
-            $ctrl["ChkHint_$i"].Text  = $ck.Hint
-        }
+            $chkArr = @($a.Checks)
+            for ($i = 0; $i -lt 6 -and $i -lt $chkArr.Count; $i++) {
+                $ck = $chkArr[$i]
+                $ckBr = $brAmber; $ckPct = [double]35
+                if ($ck.Ok) { $ckBr = $brGreen; $ckPct = [double]100 }
+                $ctrl["ChkDot_$i"].Fill        = $ckBr
+                $ctrl["ChkTitle_$i"].Text      = [string]$ck.Title
+                $ctrl["ChkStat_$i"].Text       = [string]$ck.Status
+                $ctrl["ChkStat_$i"].Foreground = $ckBr
+                $ctrl["ChkBar_$i"].Value       = $ckPct
+                $ctrl["ChkBar_$i"].Foreground  = $ckBr
+                $ctrl["ChkHint_$i"].Text       = [string]$ck.Hint
+            }
 
-        # Sync 15 Instant Switches
-        if ($null -ne $Script:ToggleStates) {
-            $Script:SuppressToggleEvents = $true
-            try {
-                $ts = $Script:ToggleStates
-                $ctrl['Tog_GameMode'].IsChecked             = [bool]$ts.GameMode
-                $ctrl['Tog_DisableGameDvr'].IsChecked       = [bool]$ts.DisableGameDvr
-                $ctrl['Tog_Hags'].IsChecked                 = [bool]$ts.Hags
-                $ctrl['Tog_DisableMpo'].IsChecked           = [bool]$ts.DisableMpo
-                $ctrl['Tog_DarkTheme'].IsChecked            = [bool]$ts.DarkTheme
-                $ctrl['Tog_ShowFileExt'].IsChecked          = [bool]$ts.ShowFileExt
-                $ctrl['Tog_DisableTransparency'].IsChecked  = [bool]$ts.DisableTransparency
-                $ctrl['Tog_DisableBgApps'].IsChecked        = [bool]$ts.DisableBgApps
-                $ctrl['Tog_DisablePowerThrottle'].IsChecked = [bool]$ts.DisablePowerThrottle
-                $ctrl['Tog_DisableWinUpdate'].IsChecked     = [bool]$ts.DisableWinUpdate
-                $ctrl['Tog_DisableXboxSvc'].IsChecked       = [bool]$ts.DisableXboxSvc
-                $ctrl['Tog_DisablePrint'].IsChecked         = [bool]$ts.DisablePrint
-                $ctrl['Tog_DisableBluetooth'].IsChecked     = [bool]$ts.DisableBluetooth
-                $ctrl['Tog_DisableRdp'].IsChecked           = [bool]$ts.DisableRdp
-                $ctrl['Tog_DisableSearch'].IsChecked        = [bool]$ts.DisableSearch
-            } finally { $Script:SuppressToggleEvents = $false }
-        }
+            # Visually highlight active Power Plan & CPU Priority cards
+            $hairBr = $window.Resources['BorderHairline']
+            foreach ($pBtn in @('Btn_PlanDobbex', 'Btn_PlanHigh', 'Btn_PlanBalanced', 'Btn_PlanSaver')) { $ctrl[$pBtn].BorderBrush = $hairBr }
+            if ($p.ActivePowerPlanName -match 'DOBBEX')            { $ctrl['Btn_PlanDobbex'].BorderBrush   = $brBlue }
+            elseif ($p.ActivePowerPlanName -match 'High|Ultimate') { $ctrl['Btn_PlanHigh'].BorderBrush     = $brBlue }
+            elseif ($p.ActivePowerPlanName -match 'Power Saver')   { $ctrl['Btn_PlanSaver'].BorderBrush    = $brBlue }
+            else                                                   { $ctrl['Btn_PlanBalanced'].BorderBrush = $brBlue }
 
-        # Backup Snapshots List
-        $bks = @(Get-DobbexBackupsList)
-        if ($bks.Count -gt 0) {
-            $ctrl['Bk_ListBox'].Text = (($bks | ForEach-Object { "{0}   ({1} KB)   {2}" -f $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), [Math]::Round($_.Length / 1KB, 1), $_.Name }) -join "`r`n")
-        } else {
-            $ctrl['Bk_ListBox'].Text = 'No backup snapshots saved yet. DOBBEX HEX creates a Restore Point and backup automatically before optimizing.'
-        }
+            foreach ($prBtn in @('Btn_Prio38', 'Btn_Prio42', 'Btn_Prio26', 'Btn_Prio2')) { $ctrl[$prBtn].BorderBrush = $hairBr }
+            switch ([int]$p.Win32PriorityVal) {
+                38 { $ctrl['Btn_Prio38'].BorderBrush = $brBlue }
+                42 { $ctrl['Btn_Prio42'].BorderBrush = $brBlue }
+                26 { $ctrl['Btn_Prio26'].BorderBrush = $brBlue }
+                2  { $ctrl['Btn_Prio2'].BorderBrush  = $brBlue }
+            }
 
-        if ($Script:SessionRestorePointCreated) {
-            $ctrl['Hdr_RestoreDot'].Fill  = $brGreen
-            $ctrl['Hdr_RestoreText'].Text = 'Restore Point Saved'
+            # Sync 15 Instant Switches
+            if ($null -ne $Script:ToggleStates) {
+                $Script:SuppressToggleEvents = $true
+                try {
+                    $ts = $Script:ToggleStates
+                    $ctrl['Tog_GameMode'].IsChecked             = [bool]$ts.GameMode
+                    $ctrl['Tog_DisableGameDvr'].IsChecked       = [bool]$ts.DisableGameDvr
+                    $ctrl['Tog_Hags'].IsChecked                 = [bool]$ts.Hags
+                    $ctrl['Tog_DisableMpo'].IsChecked           = [bool]$ts.DisableMpo
+                    $ctrl['Tog_DarkTheme'].IsChecked            = [bool]$ts.DarkTheme
+                    $ctrl['Tog_ShowFileExt'].IsChecked          = [bool]$ts.ShowFileExt
+                    $ctrl['Tog_DisableTransparency'].IsChecked  = [bool]$ts.DisableTransparency
+                    $ctrl['Tog_DisableBgApps'].IsChecked        = [bool]$ts.DisableBgApps
+                    $ctrl['Tog_DisablePowerThrottle'].IsChecked = [bool]$ts.DisablePowerThrottle
+                    $ctrl['Tog_DisableWinUpdate'].IsChecked     = [bool]$ts.DisableWinUpdate
+                    $ctrl['Tog_DisableXboxSvc'].IsChecked       = [bool]$ts.DisableXboxSvc
+                    $ctrl['Tog_DisablePrint'].IsChecked         = [bool]$ts.DisablePrint
+                    $ctrl['Tog_DisableBluetooth'].IsChecked     = [bool]$ts.DisableBluetooth
+                    $ctrl['Tog_DisableRdp'].IsChecked           = [bool]$ts.DisableRdp
+                    $ctrl['Tog_DisableSearch'].IsChecked        = [bool]$ts.DisableSearch
+                } finally { $Script:SuppressToggleEvents = $false }
+            }
+
+            # Backup Snapshots List
+            $bks = @(Get-DobbexBackupsList)
+            if ($bks.Count -gt 0) {
+                $ctrl['Bk_ListBox'].Text = (($bks | ForEach-Object { "{0}   ({1} KB)   {2}" -f $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), [Math]::Round($_.Length / 1KB, 1), $_.Name }) -join "`r`n")
+            } else {
+                $ctrl['Bk_ListBox'].Text = 'No backup snapshots saved yet. DOBBEX HEX creates a Restore Point and backup automatically before optimizing.'
+            }
+
+            if ($Script:SessionRestorePointCreated) {
+                $ctrl['Hdr_RestoreDot'].Fill  = $brGreen
+                $ctrl['Hdr_RestoreText'].Text = 'Restore Point Saved'
+            }
+        } catch {
+            & $appendLog ("[ERROR] UI render notice: {0}" -f $_.Exception.Message)
         }
     }
 
@@ -3411,7 +3743,7 @@ function Start-DobbexWpfGui {
     # EXPLICIT-RETURN BACKGROUND RUNSPACE ENGINE (NON-BLOCKING & SAFE)
     # ------------------------------------------------------------------
     $Script:BgSync = [hashtable]::Synchronized(@{
-        LogQueue     = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]')
+        LogQueue     = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
         Progress     = 100
         Status       = 'Ready'
         StateLabel   = 'READY'
@@ -3438,50 +3770,61 @@ function Start-DobbexWpfGui {
     $Script:BgTimer = New-Object System.Windows.Threading.DispatcherTimer
     $Script:BgTimer.Interval = [TimeSpan]::FromMilliseconds(60)
     $Script:BgTimer.Add_Tick({
-        $s = $Script:BgSync
-        $n = 0; $ln = $null
-        while ($n -lt 40 -and $s.LogQueue.TryDequeue([ref]$ln)) { & $appendLog ([string]$ln); $n++ }
-        $ctrl['Prog_Bar'].Value   = $s.Progress
-        $ctrl['Footer_Text'].Text = [string]$s.Status
-        & $setConsoleState ([string]$s.StateLabel) ([string]$s.Status) ([int]$s.Progress)
+        try {
+            $s = $Script:BgSync
+            $n = 0
+            while ($n -lt 40 -and $s.LogQueue.Count -gt 0) {
+                $ln = $s.LogQueue.Dequeue()
+                & $appendLog ([string]$ln)
+                $n++
+            }
+            $ctrl['Prog_Bar'].Value   = [double]$s.Progress
+            $ctrl['Footer_Text'].Text = [string]$s.Status
+            & $setConsoleState ([string]$s.StateLabel) ([string]$s.Status) ([int]$s.Progress)
 
-        if ($null -ne $Script:BgHandle -and $Script:BgHandle.IsCompleted) {
-            $Script:BgTimer.Stop()
-            try { [void]$Script:BgPs.EndInvoke($Script:BgHandle) } catch { $s.Error = $_.Exception.Message; & $appendLog ("[ERROR] {0}" -f $_.Exception.Message) }
-            try {
-                foreach ($errRec in @($Script:BgPs.Streams.Error)) {
-                    & $appendLog ("[WARN] {0}" -f $errRec.Exception.Message)
+            if ($null -ne $Script:BgHandle -and $Script:BgHandle.IsCompleted) {
+                $Script:BgTimer.Stop()
+                try { [void]$Script:BgPs.EndInvoke($Script:BgHandle) } catch { $s.Error = $_.Exception.Message; & $appendLog ("[ERROR] {0}" -f $_.Exception.Message) }
+                try {
+                    foreach ($errRec in @($Script:BgPs.Streams.Error)) {
+                        & $appendLog ("[WARN] {0}" -f $errRec.Exception.Message)
+                    }
+                } catch { }
+                try { $Script:BgPs.Dispose() } catch { }
+                try { $Script:BgRunspace.Close(); $Script:BgRunspace.Dispose() } catch { }
+                $Script:BgPs = $null; $Script:BgRunspace = $null; $Script:BgHandle = $null
+
+                while ($s.LogQueue.Count -gt 0) {
+                    $ln = $s.LogQueue.Dequeue()
+                    & $appendLog ([string]$ln)
                 }
-            } catch { }
-            try { $Script:BgPs.Dispose() } catch { }
-            try { $Script:BgRunspace.Close(); $Script:BgRunspace.Dispose() } catch { }
-            $Script:BgPs = $null; $Script:BgRunspace = $null; $Script:BgHandle = $null
 
-            while ($s.LogQueue.TryDequeue([ref]$ln)) { & $appendLog ([string]$ln) }
+                # Sync explicit state back to UI thread
+                if ($null -ne $s.Profile)      { $Script:SystemProfile = $s.Profile }
+                if ($null -ne $s.AiPlan)       { $Script:AiPlan        = $s.AiPlan }
+                if ($null -ne $s.ToggleStates) { $Script:ToggleStates  = $s.ToggleStates }
+                $Script:ActiveBackup = $s.ActiveBackup
+                if ($s.RpAttempted)            { $Script:SessionRestorePointAttempted = $true }
+                if ($s.RpCreated)              { $Script:SessionRestorePointCreated   = $true }
 
-            # Sync explicit state back to UI thread
-            if ($null -ne $s.Profile)      { $Script:SystemProfile = $s.Profile }
-            if ($null -ne $s.AiPlan)       { $Script:AiPlan        = $s.AiPlan }
-            if ($null -ne $s.ToggleStates) { $Script:ToggleStates  = $s.ToggleStates }
-            $Script:ActiveBackup = $s.ActiveBackup
-            if ($s.RpAttempted)            { $Script:SessionRestorePointAttempted = $true }
-            if ($s.RpCreated)              { $Script:SessionRestorePointCreated   = $true }
+                $s.IsRunning = $false
+                $ctrl['Prog_Bar'].Value = 100
+                if ($s.Error) {
+                    $ctrl['Footer_Dot'].Fill  = $brAmber
+                    $ctrl['Footer_Text'].Text = ("Notice: {0}" -f $s.Error)
+                    & $setConsoleState 'ERROR' ([string]$s.Error) 100
+                } else {
+                    $ctrl['Footer_Dot'].Fill  = $brGreen
+                    & $setConsoleState 'DONE' ([string]$s.Status) 100
+                }
 
-            $s.IsRunning = $false
-            $ctrl['Prog_Bar'].Value = 100
-            if ($s.Error) {
-                $ctrl['Footer_Dot'].Fill  = $brAmber
-                $ctrl['Footer_Text'].Text = ("Notice: {0}" -f $s.Error)
-                & $setConsoleState 'ERROR' ([string]$s.Error) 100
-            } else {
-                $ctrl['Footer_Dot'].Fill  = $brGreen
-                & $setConsoleState 'DONE' ([string]$s.Status) 100
+                $cb = $Script:BgOnComplete; $Script:BgOnComplete = $null
+                if ($null -ne $cb) {
+                    try { & $cb $s.Result $s.Error $s.ActionArg } catch { & $appendLog ("[ERROR] UI update: {0}" -f $_.Exception.Message) }
+                }
             }
-
-            $cb = $Script:BgOnComplete; $Script:BgOnComplete = $null
-            if ($null -ne $cb) {
-                try { & $cb $s.Result $s.Error $s.ActionArg } catch { & $appendLog ("[ERROR] UI update: {0}" -f $_.Exception.Message) }
-            }
+        } catch {
+            & $appendLog ("[ERROR] Timer tick: {0}" -f $_.Exception.Message)
         }
     })
 
@@ -3581,13 +3924,23 @@ try {
     )
     $switchPage = {
         param([string]$Target)
-        foreach ($it in $navItems) {
-            $on = ($it.Page -eq $Target)
-            $ctrl[$it.Page].Visibility = if ($on) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-            $ctrl[$it.Btn].Background  = if ($on) { $window.Resources['BgHover'] } else { [System.Windows.Media.Brushes]::Transparent }
-            $ctrl[$it.Btn].BorderBrush = if ($on) { $brBlue } else { [System.Windows.Media.Brushes]::Transparent }
-            $ctrl[$it.Btn].Foreground  = if ($on) { $window.Resources['TxtPrimary'] } else { $window.Resources['TxtSecondary'] }
-        }
+        try {
+            $Script:ActivePage = $Target
+            foreach ($it in $navItems) {
+                $on = ($it.Page -eq $Target)
+                if ($on) {
+                    $ctrl[$it.Page].Visibility = [System.Windows.Visibility]::Visible
+                    $ctrl[$it.Btn].Background  = $window.Resources['BgHover']
+                    $ctrl[$it.Btn].BorderBrush = $brBlue
+                    $ctrl[$it.Btn].Foreground  = $window.Resources['TxtPrimary']
+                } else {
+                    $ctrl[$it.Page].Visibility = [System.Windows.Visibility]::Collapsed
+                    $ctrl[$it.Btn].Background  = [System.Windows.Media.Brushes]::Transparent
+                    $ctrl[$it.Btn].BorderBrush = [System.Windows.Media.Brushes]::Transparent
+                    $ctrl[$it.Btn].Foreground  = $window.Resources['TxtSecondary']
+                }
+            }
+        } catch { }
     }
     foreach ($it in $navItems) {
         $b = $ctrl[$it.Btn]; $b.Tag = $it.Page
@@ -3596,19 +3949,47 @@ try {
 
     $railLabels = @('Lbl_Collapse', 'Lbl_Home', 'Lbl_Optimize', 'Lbl_Network', 'Lbl_Tools', 'Lbl_Backup', 'Lbl_Terms', 'Lbl_Refresh')
     $ctrl['Btn_ToggleRail'].Add_Click({
-        $Script:RailExpanded = -not $Script:RailExpanded
-        $ctrl['RailCol'].Width = if ($Script:RailExpanded) { New-Object System.Windows.GridLength(188) } else { New-Object System.Windows.GridLength(56) }
-        $vis = if ($Script:RailExpanded) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-        foreach ($rl in $railLabels) { $ctrl[$rl].Visibility = $vis }
+        try {
+            $Script:RailExpanded = -not $Script:RailExpanded
+            if ($Script:RailExpanded) {
+                $ctrl['RailCol'].Width = New-Object System.Windows.GridLength(188)
+                $vis = [System.Windows.Visibility]::Visible
+            } else {
+                $ctrl['RailCol'].Width = New-Object System.Windows.GridLength(56)
+                $vis = [System.Windows.Visibility]::Collapsed
+            }
+            foreach ($rl in $railLabels) { $ctrl[$rl].Visibility = $vis }
+        } catch { }
     })
 
+    $ctrl['TitleBar'].Add_MouseLeftButtonDown({
+        param($s, $e)
+        try {
+            if ($e.ClickCount -eq 2) {
+                if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) { $window.WindowState = [System.Windows.WindowState]::Normal }
+                else { $window.WindowState = [System.Windows.WindowState]::Maximized }
+            } else {
+                $window.DragMove()
+            }
+        } catch { }
+    })
     $ctrl['Btn_Minimize'].Add_Click({ $window.WindowState = [System.Windows.WindowState]::Minimized })
     $ctrl['Btn_MaxRestore'].Add_Click({
-        $window.WindowState = if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) { [System.Windows.WindowState]::Normal } else { [System.Windows.WindowState]::Maximized }
+        if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) {
+            $window.WindowState = [System.Windows.WindowState]::Normal
+        } else {
+            $window.WindowState = [System.Windows.WindowState]::Maximized
+        }
     })
     $ctrl['Btn_Close'].Add_Click({ $window.Close() })
     $window.Add_StateChanged({
-        $ctrl['RootBorder'].Margin = if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) { New-Object System.Windows.Thickness(7) } else { New-Object System.Windows.Thickness(0) }
+        try {
+            if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) {
+                $ctrl['RootBorder'].Margin = New-Object System.Windows.Thickness(7)
+            } else {
+                $ctrl['RootBorder'].Margin = New-Object System.Windows.Thickness(0)
+            }
+        } catch { }
     })
     $window.Add_Closing({
         try { $Script:BgTimer.Stop() } catch { }
@@ -3637,14 +4018,19 @@ try {
 
     # Instant Local Refresh (~40ms - zero lag!)
     $doInstantRefresh = {
-        $Script:SystemProfile = Get-DobbexSystemProfile
-        $Script:AiPlan        = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
-        $Script:ToggleStates  = Get-DobbexLiveToggleStates
-        & $renderAll
-        $msg = ("Stats refreshed in {0} ms  |  Score: {1}/100 ({2})" -f $Script:SystemProfile.ScanMs, $Script:AiPlan.HealthScore, $Script:AiPlan.ScoreGrade)
-        $ctrl['Footer_Text'].Text = $msg
-        & $setConsoleState 'READY' $msg 100
-        & $appendLog ("[{0}] [OK] {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg)
+        try {
+            $Script:SystemProfile = Get-DobbexSystemProfile
+            $Script:AiPlan        = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+            $Script:ToggleStates  = Get-DobbexLiveToggleStates
+            & $renderAll
+            $msg = ("Stats refreshed in {0} ms  |  Score: {1}/100 ({2})" -f $Script:SystemProfile.ScanMs, $Script:AiPlan.HealthScore, $Script:AiPlan.ScoreGrade)
+            $ctrl['Footer_Text'].Text = $msg
+            & $setConsoleState 'READY' $msg 100
+            & $appendLog ("[{0}] [OK] {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg)
+        } catch {
+            & $appendLog ("[ERROR] Refresh failed: {0}" -f $_.Exception.Message)
+            & $setConsoleState 'ERROR' $_.Exception.Message 100
+        }
     }
     $ctrl['Btn_HomeRefresh'].Add_Click($doInstantRefresh)
     $ctrl['Btn_RailRefresh'].Add_Click($doInstantRefresh)
@@ -3699,20 +4085,30 @@ try {
     $ctrl['Txt_SearchTweaks'].Add_GotFocus({ if ($ctrl['Txt_SearchTweaks'].Text -eq 'Search options...') { $ctrl['Txt_SearchTweaks'].Text = '' } })
     $ctrl['Txt_SearchTweaks'].Add_LostFocus({ if ([string]::IsNullOrWhiteSpace($ctrl['Txt_SearchTweaks'].Text)) { $ctrl['Txt_SearchTweaks'].Text = 'Search options...' } })
     $ctrl['Txt_SearchTweaks'].Add_TextChanged({
-        $q = $ctrl['Txt_SearchTweaks'].Text
-        if ($q -eq 'Search options...') { $q = '' }
-        $q = $q.Trim().ToLower()
-        foreach ($b in $optBoxes) {
-            $sp = $ctrl[$b].Content
-            $txt = ''
-            if ($sp -is [System.Windows.Controls.StackPanel]) {
-                foreach ($ch in $sp.Children) { if ($ch -is [System.Windows.Controls.TextBlock]) { $txt += ' ' + $ch.Text } }
-            } else { $txt = [string]$sp }
-            $ctrl[$b].Visibility = if (-not $q -or $txt.ToLower().Contains($q)) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-        }
-        foreach ($tb in $togBoxes) {
-            $ctrl[$tb].Visibility = if (-not $q -or ([string]$ctrl[$tb].Content).ToLower().Contains($q)) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-        }
+        try {
+            $q = $ctrl['Txt_SearchTweaks'].Text
+            if ($q -eq 'Search options...') { $q = '' }
+            $q = $q.Trim().ToLower()
+            foreach ($b in $optBoxes) {
+                $sp = $ctrl[$b].Content
+                $txt = ''
+                if ($sp -is [System.Windows.Controls.StackPanel]) {
+                    foreach ($ch in $sp.Children) { if ($ch -is [System.Windows.Controls.TextBlock]) { $txt += ' ' + $ch.Text } }
+                } else { $txt = [string]$sp }
+                if (-not $q -or $txt.ToLower().Contains($q)) {
+                    $ctrl[$b].Visibility = [System.Windows.Visibility]::Visible
+                } else {
+                    $ctrl[$b].Visibility = [System.Windows.Visibility]::Collapsed
+                }
+            }
+            foreach ($tb in $togBoxes) {
+                if (-not $q -or ([string]$ctrl[$tb].Content).ToLower().Contains($q)) {
+                    $ctrl[$tb].Visibility = [System.Windows.Visibility]::Visible
+                } else {
+                    $ctrl[$tb].Visibility = [System.Windows.Visibility]::Collapsed
+                }
+            }
+        } catch { }
     })
 
     # Home Page Button Handlers
@@ -3743,7 +4139,7 @@ try {
             if ($null -ne $res -and -not $err) { $ctrl['Footer_Text'].Text = ("Background processes: {0} -> {1} | Freed ~{2} MB RAM" -f $res.ProcsBefore, $res.ProcsAfter, $res.FreedMB) }
         }
     })
-    $ctrl['Btn_QuickRam'].Add_Click({
+    $doQuickRam = {
         & $startBgJob 'Freeing standby RAM...' {
             param($arg)
             return (Invoke-DobbexLiveRamClean)
@@ -3752,8 +4148,8 @@ try {
             & $renderAll
             if (-not $err) { $ctrl['Footer_Text'].Text = ("Freed ~{0} MB of standby RAM." -f $res) }
         }
-    })
-    $ctrl['Btn_QuickClean'].Add_Click({
+    }
+    $doQuickClean = {
         & $startBgJob 'Cleaning temp files & GPU shader caches...' {
             param($arg)
             return (Invoke-DobbexJunkCleaner)
@@ -3762,7 +4158,9 @@ try {
             & $renderAll
             if (-not $err) { $ctrl['Footer_Text'].Text = ("Cleanup finished ({0} MB freed)." -f $res) }
         }
-    })
+    }
+    $ctrl['Btn_QuickRam'].Add_Click($doQuickRam)
+    $ctrl['Btn_QuickClean'].Add_Click($doQuickClean)
     $ctrl['Btn_QuickPlan'].Add_Click({
         & $startBgJob 'Activating DOBBEX Performance Power Plan...' {
             param($arg)
@@ -3778,16 +4176,21 @@ try {
     $ctrl['Btn_AutoPickBest'].Add_Click({ & $pickBest; $ctrl['Footer_Text'].Text = 'Best Windows 10 optimizations picked for your PC hardware.' })
     $ctrl['Btn_ClearSelected'].Add_Click({ foreach ($b in $optBoxes) { $ctrl[$b].IsChecked = $false }; & $updateOptCount })
     $ctrl['Btn_ApplySelected'].Add_Click({
-        $sel = New-Object System.Collections.Generic.List[string]
-        foreach ($b in $optBoxes) { if ($ctrl[$b].IsChecked -eq $true) { $sel.Add([string]$ctrl[$b].Tag) } }
-        if ($sel.Count -eq 0) { $ctrl['Footer_Text'].Text = 'Select at least one option (or click Auto-Pick Best).'; return }
-        & $startBgJob ("Applying {0} selected optimization(s)..." -f $sel.Count) {
-            param($keys)
-            return (Invoke-DobbexSelectedTweaks -SelectedKeys $keys)
-        } (@($sel)) {
-            param($res, $err)
-            & $renderAll
-            if (-not $err) { $ctrl['Footer_Text'].Text = ("Optimizations complete! New Score: {0}/100" -f $Script:AiPlan.HealthScore) }
+        try {
+            $sel = New-Object System.Collections.ArrayList
+            foreach ($b in $optBoxes) { if ($ctrl[$b].IsChecked -eq $true) { [void]$sel.Add([string]$ctrl[$b].Tag) } }
+            if ($sel.Count -eq 0) { $ctrl['Footer_Text'].Text = 'Select at least one option (or click Auto-Pick Best).'; return }
+            [string[]]$selArr = $sel.ToArray()
+            & $startBgJob ("Applying {0} selected optimization(s)..." -f $selArr.Count) {
+                param($keys)
+                return (Invoke-DobbexSelectedTweaks -SelectedKeys $keys)
+            } $selArr {
+                param($res, $err)
+                & $renderAll
+                if (-not $err -and $null -ne $Script:AiPlan) { $ctrl['Footer_Text'].Text = ("Optimizations complete! New Score: {0}/100" -f $Script:AiPlan.HealthScore) }
+            }
+        } catch {
+            & $appendLog ("[ERROR] Apply Selected: {0}" -f $_.Exception.Message)
         }
     })
 
@@ -3814,8 +4217,28 @@ try {
         }
     })
     $ctrl['Btn_NetPing'].Add_Click({
-        & $startBgJob 'Testing live ping & jitter...' { param($arg) Test-DobbexGamingPing } $null {
-            param($res, $err); if (-not $err) { $ctrl['Footer_Text'].Text = 'Ping test complete (see console below).' }
+        & $startBgJob 'Testing live ping & jitter...' { param($arg) return (Test-DobbexGamingPing) } $null {
+            param($res, $err)
+            if ($null -ne $res -and -not $err) {
+                if ($res.Success) {
+                    $ctrl['Net_PingAvg'].Text    = ("{0} ms" -f $res.Avg)
+                    $ctrl['Net_PingJitter'].Text = ("{0} ms" -f $res.Jitter)
+                    $ctrl['Net_PingLoss'].Text   = ("{0}%" -f $res.Loss)
+                    $qual = [Math]::Max(10, [Math]::Min(100, (100 - $res.Avg - ($res.Jitter * 2) - ($res.Loss * 2))))
+                    $ctrl['Net_PingBar'].Value = [double]$qual
+                    $qBr = $brAmber; $qTxt = 'Fair (Optimize Network Recommended)'
+                    if ($res.Avg -le 30 -and $res.Jitter -le 8 -and $res.Loss -eq 0) { $qBr = $brGreen; $qTxt = 'Excellent Low-Lag Connection' }
+                    elseif ($res.Avg -le 65 -and $res.Loss -le 2) { $qBr = $brBlue; $qTxt = 'Good Gaming Connection' }
+                    elseif ($res.Avg -gt 110 -or $res.Loss -gt 5) { $qBr = $brRed; $qTxt = 'High Latency / Packet Loss' }
+                    $ctrl['Net_PingBar'].Foreground = $qBr
+                    $ctrl['Net_PingQual'].Text      = $qTxt
+                    $ctrl['Footer_Text'].Text = ("Live Ping: {0} ms avg | {1} ms jitter | {2}% loss" -f $res.Avg, $res.Jitter, $res.Loss)
+                } else {
+                    $ctrl['Net_PingAvg'].Text  = 'Timeout'
+                    $ctrl['Net_PingQual'].Text = 'No ping response'
+                    $ctrl['Net_PingBar'].Value = 0
+                }
+            }
         }
     })
     $ctrl['Btn_NetRepair'].Add_Click({
@@ -3824,7 +4247,7 @@ try {
         }
     })
     $ctrl['Btn_NetBench'].Add_Click({
-        & $startBgJob 'Testing DNS speeds...' { param($arg) return @(Test-DobbexDnsLatency) } $null {
+        & $startBgJob 'Testing DNS speeds...' { param($arg) return (Test-DobbexDnsLatency) } $null {
             param($res, $err)
             if ($null -ne $res) {
                 $best = $null
@@ -3833,9 +4256,12 @@ try {
                     $barCtrl = "DnsBar_$($r.Name)"
                     if ($ctrl.ContainsKey($msCtrl) -and $null -ne $ctrl[$msCtrl]) { $ctrl[$msCtrl].Text = $r.Status }
                     if ($ctrl.ContainsKey($barCtrl) -and $null -ne $ctrl[$barCtrl]) {
-                        $val = if ($r.AvgMs -lt 999) { [Math]::Min(150, $r.AvgMs) } else { 150 }
-                        $ctrl[$barCtrl].Value = $val
-                        $ctrl[$barCtrl].Foreground = if ($r.AvgMs -le 25) { $brGreen } elseif ($r.AvgMs -le 60) { $brBlue } else { $brAmber }
+                        $val = 150
+                        if ($r.AvgMs -lt 999) { $val = [Math]::Min(150, $r.AvgMs) }
+                        $ctrl[$barCtrl].Value = [double]$val
+                        $dnsBr = $brAmber
+                        if ($r.AvgMs -le 25) { $dnsBr = $brGreen } elseif ($r.AvgMs -le 60) { $dnsBr = $brBlue }
+                        $ctrl[$barCtrl].Foreground = $dnsBr
                     }
                     if ($null -eq $best -and $r.AvgMs -lt 999) { $best = $r }
                 }
@@ -3869,8 +4295,18 @@ try {
             }
         })
     }
-    $ctrl['Btn_ToolRam'].Add_Click({ $ctrl['Btn_QuickRam'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
-    $ctrl['Btn_ToolClean'].Add_Click({ $ctrl['Btn_QuickClean'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
+    foreach ($prItem in @(@{B='Btn_Prio38';V=38}, @{B='Btn_Prio42';V=42}, @{B='Btn_Prio26';V=26}, @{B='Btn_Prio2';V=2})) {
+        $btn = $ctrl[$prItem.B]; $btn.Tag = $prItem.V
+        $btn.Add_Click({
+            param($s, $e)
+            $pv = [int]$s.Tag
+            & $startBgJob ("Setting Win32PrioritySeparation to {0}..." -f $pv) { param($x) Set-DobbexWin32Priority -Value ([int]$x) } $pv {
+                param($res, $err, $a); & $renderAll; if (-not $err) { $ctrl['Footer_Text'].Text = ("CPU Scheduler Priority set to {0}." -f $a) }
+            }
+        })
+    }
+    $ctrl['Btn_ToolRam'].Add_Click($doQuickRam)
+    $ctrl['Btn_ToolClean'].Add_Click($doQuickClean)
     $ctrl['Btn_ToolCleanAll'].Add_Click({
         & $startBgJob 'Running Deep Clean (+ Update Cache)...' { param($arg) return (Invoke-DobbexJunkCleaner -IncludeWindowsUpdateCache) } $null {
             param($res, $err); & $renderAll; if (-not $err) { $ctrl['Footer_Text'].Text = ("Deep clean freed {0} MB." -f $res) }
@@ -3901,7 +4337,8 @@ try {
     $doRestorePt = {
         & $startBgJob 'Creating Windows System Restore Point...' { param($arg) return (New-DobbexRestorePoint -Description 'DOBBEX_HEX_ManualPoint') } $null {
             param($res, $err); & $renderAll
-            $ctrl['Footer_Text'].Text = if ($res) { 'System Restore Point created.' } else { 'Restore Point finished with notice (see console).' }
+            if ($res) { $ctrl['Footer_Text'].Text = 'System Restore Point created.' }
+            else { $ctrl['Footer_Text'].Text = 'Restore Point finished with notice (see console).' }
         }
     }
     $ctrl['Btn_BkCreateRp'].Add_Click($doRestorePt)
@@ -3920,19 +4357,43 @@ try {
     $ctrl['Btn_BkReset'].Add_Click($doFactoryReset)
     $ctrl['Btn_TermsReset'].Add_Click($doFactoryReset)
 
+    # WPF Dispatcher safety net: never let an unhandled UI callback crash ShowDialog()!
+    try {
+        $window.Dispatcher.Add_UnhandledException({
+            param($sender, $args)
+            try {
+                & $appendLog ("[ERROR] UI event error: {0}" -f $args.Exception.Message)
+                & $setConsoleState 'ERROR' ([string]$args.Exception.Message) 100
+                $args.Handled = $true
+            } catch { }
+        })
+    } catch { }
+
     # Populate UI IMMEDIATELY BEFORE showing window -> opens with 100% real data, NEVER stuck on Scanning!
     & $switchPage 'Page_Home'
     & $renderAll
-    $initMsg = ("Ready ({0} ms scan)  |  Score: {1}/100 ({2})  |  {3} Active Processes" -f $initProfile.ScanMs, $initAi.HealthScore, $initAi.ScoreGrade, $initProfile.ProcessCount)
-    $ctrl['Footer_Text'].Text = $initMsg
-    & $setConsoleState 'READY' $initMsg 100
-    & $appendLog ("[{0}] [OK] DOBBEX HEX Windows 10 Optimizer v{1} ready ({2} ms)." -f (Get-Date -Format 'HH:mm:ss'), $Script:AppVersion, $initProfile.ScanMs)
+    if ($null -ne $initProfile -and $null -ne $initAi) {
+        $initMsg = ("Ready ({0} ms scan)  |  Score: {1}/100 ({2})  |  {3} Active Processes" -f $initProfile.ScanMs, $initAi.HealthScore, $initAi.ScoreGrade, $initProfile.ProcessCount)
+        $ctrl['Footer_Text'].Text = $initMsg
+        & $setConsoleState 'READY' $initMsg 100
+        & $appendLog ("[{0}] [OK] DOBBEX HEX Windows 10 Optimizer v{1} ready ({2} ms)." -f (Get-Date -Format 'HH:mm:ss'), $Script:AppVersion, $initProfile.ScanMs)
+    } else {
+        $errMsg = 'Hardware scan encountered an error. Click Refresh to retry.'
+        if ($initErr) { $errMsg = ("Scan error: {0}" -f $initErr) }
+        $ctrl['Footer_Text'].Text = $errMsg
+        & $setConsoleState 'ERROR' $errMsg 100
+        & $appendLog ("[{0}] [ERROR] {1}" -f (Get-Date -Format 'HH:mm:ss'), $errMsg)
+    }
     & $appendLog ("[{0}] [SAFE] System Optimizer only (no overclocking, no game file changes). Automatic Restore Point enabled." -f (Get-Date -Format 'HH:mm:ss'))
 
     # Hide background PowerShell window cleanly while WPF desktop window is open
     Set-DobbexConsoleWindowVisibility -Visible $false
     try {
-        [void]$window.ShowDialog()
+        $dlgRes = $window.ShowDialog()
+    } catch {
+        Set-DobbexConsoleWindowVisibility -Visible $true
+        Write-DobbexLog ("WPF Window error ({0}); switching to Console mode." -f $_.Exception.Message) 'WARN'
+        return $false
     } finally {
         Set-DobbexConsoleWindowVisibility -Visible $true
     }
@@ -3940,8 +4401,38 @@ try {
 }
 
 # ==============================================================================
-# SECTION 7: CONSOLE TUI FALLBACK (-CLI)
+# SECTION 7: CONSOLE TUI FALLBACK (-CLI) & DIAGNOSTIC SELF-TEST (-SelfTest)
 # ==============================================================================
+
+function Invoke-DobbexSelfTest {
+    Write-Host ''
+    Write-Host ("  DOBBEX HEX v{0}  |  Windows 10 PowerShell 5.1 Self-Test" -f $Script:AppVersion) -ForegroundColor Cyan
+    Write-Host '  ------------------------------------------------------------' -ForegroundColor DarkGray
+    try {
+        $p = Get-DobbexSystemProfile
+        Write-Host ("  [PASS] Hardware Scan ({0} ms): {1} ({2}) | {3} | {4} GB RAM | {5} | {6} Procs" -f $p.ScanMs, $p.Cpu.DisplayName, $p.Cpu.GenLabel, $p.PrimaryGpu.Name, $p.RamTotalGB, $p.DiskType, $p.ProcessCount) -ForegroundColor Green
+    } catch {
+        Write-Host ("  [FAIL] Hardware Scan: {0}" -f $_.Exception.Message) -ForegroundColor Red
+        return $false
+    }
+    try {
+        $a = Invoke-DobbexAiAnalysis -Profile $p
+        Write-Host ("  [PASS] Smart Analysis: Score {0}/100 ({1}) | Profile: {2} | {3} check(s)" -f $a.HealthScore, $a.ScoreGrade, $a.ProfileTitle, $a.Checks.Count) -ForegroundColor Green
+    } catch {
+        Write-Host ("  [FAIL] Smart Analysis: {0}" -f $_.Exception.Message) -ForegroundColor Red
+        return $false
+    }
+    try {
+        $t = Get-DobbexLiveToggleStates
+        Write-Host ("  [PASS] Live Switches: GameMode={0} | GameDvrOff={1} | HAGS={2}" -f $t.GameMode, $t.DisableGameDvr, $t.Hags) -ForegroundColor Green
+    } catch {
+        Write-Host ("  [FAIL] Live Switches: {0}" -f $_.Exception.Message) -ForegroundColor Red
+        return $false
+    }
+    Write-Host '  [PASS] All core PowerShell 5.1 subsystems passed with 0 errors!' -ForegroundColor Green
+    Write-Host ''
+    return $true
+}
 
 function Start-DobbexConsoleTui {
     $Script:UiLogCallback = $null; $Script:UiProgCallback = $null
@@ -3951,7 +4442,7 @@ function Start-DobbexConsoleTui {
         Clear-Host
         try { $Host.UI.RawUI.WindowTitle = 'DOBBEX HEX - Windows 10 Optimizer' } catch { }
         Write-Host ''
-        Write-Host '  DOBBEX HEX  |  WINDOWS 10 OPTIMIZER v4.0  |  dobbexhex.com' -ForegroundColor White
+        Write-Host ("  DOBBEX HEX  |  WINDOWS 10 OPTIMIZER v{0}  |  dobbexhex.com" -f $Script:AppVersion) -ForegroundColor White
         Write-Host '  --------------------------------------------------------------------' -ForegroundColor DarkGray
         Write-Host ("  PC     : {0} ({1}) | {2} ({3} GB)" -f $p.Cpu.DisplayName, $p.Cpu.GenLabel, $p.PrimaryGpu.Name, $p.PrimaryGpu.VramGB) -ForegroundColor Gray
         Write-Host ("  STATUS : RAM {0}% Used ({1} MB Free) | Disk {2}% ({3}) | {4} Procs" -f $p.RamUsedPct, $p.RamFreeMB, $p.DiskUsedPct, $p.DiskType, $p.ProcessCount) -ForegroundColor Gray
@@ -3987,16 +4478,82 @@ function Start-DobbexConsoleTui {
     }
 }
 
+function Start-DobbexGuiOnStaThread {
+    if ([System.Threading.Thread]::CurrentThread.ApartmentState -eq [System.Threading.ApartmentState]::STA) {
+        return (Start-DobbexWpfGui)
+    }
+
+    # Dedicated STA UI Runspace fallback when launched from an MTA PowerShell host
+    try {
+        $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+        foreach ($fn in @(Get-ChildItem -Path 'Function:\*-Dobbex*' -ErrorAction SilentlyContinue)) {
+            try { $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.Definition))) } catch { }
+        }
+        $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+        $rs.ApartmentState = [System.Threading.ApartmentState]::STA
+        $rs.ThreadOptions  = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+        $rs.Open()
+        $cfg = @{
+            AppName = $Script:AppName; AppTitle = $Script:AppTitle; AppVersion = $Script:AppVersion
+            AppWebsite = $Script:AppWebsite; RemoteUrl = $Script:RemoteUrl
+            BaseDir = $Script:BaseDir; BackupDir = $Script:BackupDir; LogDir = $Script:LogDir
+            SessionStamp = $Script:SessionStamp; LogFile = $Script:LogFile
+            ProtectedServices = $Script:ProtectedServices
+        }
+        $rs.SessionStateProxy.SetVariable('DobbexInitCfg', $cfg)
+        $ps = [System.Management.Automation.PowerShell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript(@'
+Set-StrictMode -Off
+$ErrorActionPreference = 'Continue'
+$Script:AppName = $DobbexInitCfg.AppName; $Script:AppTitle = $DobbexInitCfg.AppTitle
+$Script:AppVersion = $DobbexInitCfg.AppVersion; $Script:AppWebsite = $DobbexInitCfg.AppWebsite
+$Script:RemoteUrl = $DobbexInitCfg.RemoteUrl; $Script:BaseDir = $DobbexInitCfg.BaseDir
+$Script:BackupDir = $DobbexInitCfg.BackupDir; $Script:LogDir = $DobbexInitCfg.LogDir
+$Script:SessionStamp = $DobbexInitCfg.SessionStamp; $Script:LogFile = $DobbexInitCfg.LogFile
+$Script:ProtectedServices = $DobbexInitCfg.ProtectedServices
+$Script:ActiveBackup = $null; $Script:SystemProfile = $null; $Script:AiPlan = $null
+$Script:ToggleStates = $null; $Script:UiLogCallback = $null; $Script:UiProgCallback = $null
+$Script:SessionRestorePointCreated = $false; $Script:SessionRestorePointAttempted = $false
+$Script:ProgressSuppressed = $false; $Script:BaselineScore = $null
+$Script:BaselineProcesses = $null; $Script:BaselineFreeRamMB = $null
+$ok = Start-DobbexWpfGui
+try { [System.Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() } catch { }
+return $ok
+'@)
+        $res = $ps.Invoke()
+        try { $ps.Dispose() } catch { }
+        try { $rs.Close(); $rs.Dispose() } catch { }
+        if ($res -and $res.Count -gt 0 -and $res[-1] -eq $true) { return $true }
+        return $false
+    } catch {
+        Write-DobbexLog ("STA GUI launcher notice: {0}" -f $_.Exception.Message) 'WARN'
+        return $false
+    }
+}
+
 # ==============================================================================
 # SECTION 8: MAIN ENTRYPOINT
 # ==============================================================================
 
-if (-not (Invoke-DobbexSelfElevate)) { return }
-Initialize-DobbexFolders
+try {
+    if ($SelfTest) {
+        Initialize-DobbexFolders
+        Invoke-DobbexSelfTest | Out-Null
+        return
+    }
 
-if ($AutoAI) { Invoke-DobbexAiAutoOptimize | Out-Null; return }
-if ($CLI)    { Start-DobbexConsoleTui; return }
+    if (-not (Invoke-DobbexSelfElevate)) { return }
+    Initialize-DobbexFolders
 
-if (-not (Start-DobbexWpfGui)) {
-    Start-DobbexConsoleTui
+    if ($AutoAI) { Invoke-DobbexAiAutoOptimize | Out-Null; return }
+    if ($CLI)    { Start-DobbexConsoleTui; return }
+
+    if (-not (Start-DobbexGuiOnStaThread)) {
+        Start-DobbexConsoleTui
+    }
+} finally {
+    if ($TempLaunch -and $PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+        try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
+    }
 }
