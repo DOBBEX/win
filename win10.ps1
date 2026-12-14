@@ -35,7 +35,7 @@ $ErrorActionPreference = 'Continue'
 
 $Script:AppName                      = 'DOBBEX HEX'
 $Script:AppTitle                     = 'Windows 10 Optimizer'
-$Script:AppVersion                   = '5.1.0'
+$Script:AppVersion                   = '6.0.0'
 $Script:AppWebsite                   = 'https://dobbexhex.com'
 $Script:RemoteUrl                    = 'https://dobbexhex.com/win10'
 $Script:BaseDir                      = Join-Path $env:SystemDrive 'DobbexHex'
@@ -65,6 +65,7 @@ $Script:ProtectedServices = @(
     'CryptSvc', 'EventLog', 'EventSystem', 'LSM', 'SamSs', 'Schedule',
     'SystemEventsBroker', 'UserManager', 'BrokerInfrastructure', 'CoreMessagingRegistrar',
     'WinDefend', 'WdNisSvc', 'SecurityHealthService', 'Sense',
+    'wlidsvc', 'DeviceAssociationService', 'WbioSrvc', 'Wcmsvc', 'DsmSvc',
     'vgc', 'vgk', 'EasyAntiCheat', 'EasyAntiCheat_EOS', 'BEService', 'FACEIT',
     'PnkBstrA', 'PnkBstrB', 'nvlddmkm', 'amdkmdag', 'igfxCUIService2.0.0.0'
 )
@@ -1167,9 +1168,12 @@ function Invoke-DobbexCpuOptimize {
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'CoalescingTimerDisabled' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name 'CoalescingTimerInterval' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'IRQ8Priority' -Value 1 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'IRQ13Priority' -Value 1 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DXGKrnl\Parameters' -Name 'ThreadPriority' -Value 15 -Type DWord | Out-Null
 
     if (-not $Profile.IsLaptop) {
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value 1 -Type DWord | Out-Null
+        Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value 1 -Type DWord | Out-Null
     }
     if ($Profile.Cpu.Vendor -eq 'Intel' -and (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\intelppm')) {
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\intelppm' -Name 'Start' -Value 3 -Type DWord | Out-Null
@@ -1179,6 +1183,7 @@ function Invoke-DobbexCpuOptimize {
 
     Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/deletevalue useplatformclock' -TimeoutSeconds 8 | Out-Null
     Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/deletevalue useplatformtick' -TimeoutSeconds 8 | Out-Null
+    Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/set tscsyncpolicy Enhanced' -TimeoutSeconds 8 | Out-Null
     if (-not $Profile.IsLaptop) {
         Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/set disabledynamictick yes' -TimeoutSeconds 8 | Out-Null
     } else {
@@ -1345,6 +1350,8 @@ function Invoke-DobbexRamStorageOptimize {
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'NtfsMemoryUsage' -Value 2 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'NtfsDisableLastAccessUpdate' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'ContigFileAllocSize' -Value 1536 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'MaximumTunnelEntries' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'MaximumTunnelEntryAgeInSeconds' -Value 0 -Type DWord | Out-Null
 
     if ($Profile.IsSsd) {
         Invoke-DobbexProcess -FilePath 'fsutil.exe' -Arguments 'behavior set DisableDeleteNotify 0' -TimeoutSeconds 8 | Out-Null
@@ -1474,6 +1481,14 @@ function Invoke-DobbexNetworkOptimize {
     $mm = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
     Set-DobbexRegistry -Path $mm -Name 'NetworkThrottlingIndex' -Value 4294967295 -Type DWord | Out-Null
     Set-DobbexRegistry -Path $mm -Name 'SystemResponsiveness' -Value $Ai.NetResponsiveness -Type DWord | Out-Null
+    Set-DobbexRegistry -Path $mm -Name 'NoLazyMode' -Value 1 -Type DWord | Out-Null
+
+    # AFD Kernel Fast Datagram & Socket Buffer Optimization (Low-Lag UDP/TCP Packets)
+    $afd = 'HKLM:\SYSTEM\CurrentControlSet\Services\AFD\Parameters'
+    Set-DobbexRegistry -Path $afd -Name 'FastSendDatagramThreshold' -Value 1500 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path $afd -Name 'FastCopyReceiveThreshold' -Value 1500 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path $afd -Name 'DynamicSendBufferDisable' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path $afd -Name 'DoNotHoldNicBuffers' -Value 1 -Type DWord | Out-Null
 
     foreach ($nc in @(
         'int tcp set global rss=enabled',
@@ -1711,16 +1726,34 @@ function Invoke-DobbexTelemetryPrivacy {
 
     foreach ($t in @(
         @{ P = '\Microsoft\Windows\Application Experience\'; N = 'Microsoft Compatibility Appraiser' },
+        @{ P = '\Microsoft\Windows\Application Experience\'; N = 'PcaPatchDbTask' },
         @{ P = '\Microsoft\Windows\Application Experience\'; N = 'ProgramDataUpdater' },
         @{ P = '\Microsoft\Windows\Application Experience\'; N = 'StartupAppTask' },
         @{ P = '\Microsoft\Windows\Autochk\'; N = 'Proxy' },
         @{ P = '\Microsoft\Windows\Customer Experience Improvement Program\'; N = 'Consolidator' },
         @{ P = '\Microsoft\Windows\Customer Experience Improvement Program\'; N = 'UsbCeip' },
+        @{ P = '\Microsoft\Windows\Diagnosis\'; N = 'RecommendedTroubleshootingScanner' },
+        @{ P = '\Microsoft\Windows\Diagnosis\'; N = 'Scheduled' },
+        @{ P = '\Microsoft\Windows\DiskDiagnostic\'; N = 'Microsoft-Windows-DiskDiagnosticDataCollector' },
+        @{ P = '\Microsoft\Windows\DiskFootprint\'; N = 'Diagnostics' },
+        @{ P = '\Microsoft\Windows\DiskFootprint\'; N = 'StorageSense' },
+        @{ P = '\Microsoft\Windows\DUSM\'; N = 'dusmtask' },
         @{ P = '\Microsoft\Windows\Feedback\Siuf\'; N = 'DmClient' },
         @{ P = '\Microsoft\Windows\Feedback\Siuf\'; N = 'DmClientOnScenarioDownload' },
+        @{ P = '\Microsoft\Windows\Maintenance\'; N = 'WinSAT' },
         @{ P = '\Microsoft\Windows\Maps\'; N = 'MapsToastTask' },
         @{ P = '\Microsoft\Windows\Maps\'; N = 'MapsUpdateTask' },
-        @{ P = '\Microsoft\Windows\Windows Error Reporting\'; N = 'QueueReporting' }
+        @{ P = '\Microsoft\Windows\NetTrace\'; N = 'GatherNetworkInfo' },
+        @{ P = '\Microsoft\Windows\PI\'; N = 'Sqm-Tasks' },
+        @{ P = '\Microsoft\Windows\Power Efficiency Diagnostics\'; N = 'AnalyzeSystem' },
+        @{ P = '\Microsoft\Windows\PushToInstall\'; N = 'Registration' },
+        @{ P = '\Microsoft\Windows\RemoteAssistance\'; N = 'RemoteAssistanceTask' },
+        @{ P = '\Microsoft\Windows\RetailDemo\'; N = 'CleanupOfflineContent' },
+        @{ P = '\Microsoft\Windows\Speech\'; N = 'SpeechModelDownloadTask' },
+        @{ P = '\Microsoft\Windows\WDI\'; N = 'ResolutionHost' },
+        @{ P = '\Microsoft\Windows\Windows Error Reporting\'; N = 'QueueReporting' },
+        @{ P = '\Microsoft\Windows\Work Folders\'; N = 'Work Folders Logon Synchronization' },
+        @{ P = '\Microsoft\Windows\Workplace Join\'; N = 'Automatic-Device-Join' }
     )) { Set-DobbexScheduledTaskState -TaskPath $t.P -TaskName $t.N -Disable $true | Out-Null }
 
     Save-DobbexBackup
@@ -1771,24 +1804,252 @@ function Remove-DobbexTelemetryHosts {
     } catch { return $false }
 }
 
-function Invoke-DobbexInputLatency {
-    param([switch]$IncludeVisuals)
-    Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_Input' | Out-Null
-    Start-DobbexBackupSession -Label 'InputLatency' | Out-Null
-    Write-DobbexLog 'Optimizing mouse 1:1 input, keyboard delay, USB power & MMCSS...' 'STEP'
+function Initialize-DobbexWin32Input {
+    try {
+        if (-not ('DobbexWin32Input' -as [type])) {
+            $cs = @'
+using System;
+using System.Runtime.InteropServices;
+public static class DobbexWin32Input {
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, int[] pvParam, uint fWinIni);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+}
+'@
+            Add-Type -TypeDefinition $cs -ErrorAction Stop
+        }
+        return $true
+    } catch { return $false }
+}
 
-    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseSpeed' -Value '0' -Type String | Out-Null
-    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseThreshold1' -Value '0' -Type String | Out-Null
-    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseThreshold2' -Value '0' -Type String | Out-Null
+function Get-DobbexInputStatus {
+    $msSpeed = [string](Get-DobbexRegValueSafe -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseSpeed' -Default '1')
+    $msSens  = [int](Get-DobbexRegValueSafe -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseSensitivity' -Default 10)
+    $mqSize  = [int](Get-DobbexRegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\mouclass\Parameters' -Name 'MouseDataQueueSize' -Default 100)
+    $kqSize  = [int](Get-DobbexRegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\kbdclass\Parameters' -Name 'KeyboardDataQueueSize' -Default 100)
+    $kbDelay = [string](Get-DobbexRegValueSafe -Path 'HKCU:\Control Panel\Keyboard' -Name 'KeyboardDelay' -Default '1')
+    $kbSpeed = [string](Get-DobbexRegValueSafe -Path 'HKCU:\Control Panel\Keyboard' -Name 'KeyboardSpeed' -Default '31')
+    $usbOff  = ((Get-DobbexRegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Default 0) -eq 1)
+    $dpi     = [int](Get-DobbexRegValueSafe -Path 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name 'AppliedDPI' -Default 96)
+    if ($dpi -le 0) { $dpi = 96 }
+    $scalePct = [int][Math]::Round(($dpi / 96.0) * 100.0)
+    $accelOff = ($msSpeed -eq '0')
+    return [PSCustomObject]@{
+        AccelDisabled = $accelOff
+        Sensitivity   = $msSens
+        MouseQueue    = $mqSize
+        KeyboardQueue = $kqSize
+        KeyboardDelay = $kbDelay
+        KeyboardSpeed = $kbSpeed
+        UsbZeroSleep  = $usbOff
+        ScalePercent  = $scalePct
+    }
+}
+
+function Set-DobbexMouseSpeedLive {
+    param([int]$Sensitivity = 10)
+    if ($Sensitivity -lt 1)  { $Sensitivity = 1 }
+    if ($Sensitivity -gt 20) { $Sensitivity = 20 }
+    Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_MouseSpeed' | Out-Null
+    Start-DobbexBackupSession -Label 'MouseKeyboard' | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseSensitivity' -Value ([string]$Sensitivity) -Type String | Out-Null
+    if (Initialize-DobbexWin32Input) {
+        # SPI_SETMOUSESPEED = 0x0071, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
+        try { [void][DobbexWin32Input]::SystemParametersInfo(0x0071, 0, [IntPtr]$Sensitivity, 3) } catch { }
+    }
+    Save-DobbexBackup
+    Write-DobbexLog ("Windows pointer sensitivity set to {0}/20 (10 = exact 6/11 raw 1:1)." -f $Sensitivity) 'OK'
+}
+
+function Set-DobbexInputQueueSize {
+    param([int]$MouseQueue = 16, [int]$KeyboardQueue = 16)
+    Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_InputQueues' | Out-Null
+    Start-DobbexBackupSession -Label 'MouseKeyboard' | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\mouclass\Parameters' -Name 'MouseDataQueueSize' -Value $MouseQueue -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\kbdclass\Parameters' -Name 'KeyboardDataQueueSize' -Value $KeyboardQueue -Type DWord | Out-Null
+    Save-DobbexBackup
+    Write-DobbexLog ("Input queue buffers tuned -> Mouse: {0} | Keyboard: {1} (restart to activate)." -f $MouseQueue, $KeyboardQueue) 'OK'
+}
+
+function Disable-DobbexUsbPowerSaving {
+    Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_UsbPower' | Out-Null
+    Start-DobbexBackupSession -Label 'MouseKeyboard' | Out-Null
+    Write-DobbexLog 'Disabling USB sleep & power throttling for zero mouse/keyboard polling drops...' 'STEP'
+
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Value 1 -Type DWord | Out-Null
+    Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments '/setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0' -TimeoutSeconds 6 | Out-Null
+    Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments '/setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0' -TimeoutSeconds 6 | Out-Null
+    Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments '/setactive SCHEME_CURRENT' -TimeoutSeconds 6 | Out-Null
+
+    $usbTuned = 0
+    $usbRoot = 'HKLM:\SYSTEM\CurrentControlSet\Enum\USB'
+    try {
+        if (Test-Path -LiteralPath $usbRoot) {
+            foreach ($dev in @(Get-ChildItem -LiteralPath $usbRoot -ErrorAction SilentlyContinue)) {
+                foreach ($inst in @(Get-ChildItem -LiteralPath $dev.PSPath -ErrorAction SilentlyContinue)) {
+                    $dp = Join-Path $inst.PSPath 'Device Parameters'
+                    if (Test-Path -LiteralPath $dp) {
+                        $props = Get-ItemProperty -LiteralPath $dp -ErrorAction SilentlyContinue
+                        if ($null -ne $props) {
+                            $pNames = @($props.PSObject.Properties.Name)
+                            $hit = $false
+                            if ($pNames -contains 'EnhancedPowerManagementEnabled') { Set-DobbexRegistry -Path $dp -Name 'EnhancedPowerManagementEnabled' -Value 0 -Type DWord | Out-Null; $hit = $true }
+                            if ($pNames -contains 'AllowIdleIrpInD3')               { Set-DobbexRegistry -Path $dp -Name 'AllowIdleIrpInD3' -Value 0 -Type DWord | Out-Null; $hit = $true }
+                            if ($pNames -contains 'SelectiveSuspendEnabled')        { Set-DobbexRegistry -Path $dp -Name 'SelectiveSuspendEnabled' -Value 0 -Type DWord | Out-Null; $hit = $true }
+                            if ($pNames -contains 'DeviceSelectiveSuspended')       { Set-DobbexRegistry -Path $dp -Name 'DeviceSelectiveSuspended' -Value 0 -Type DWord | Out-Null; $hit = $true }
+                            if ($hit) { $usbTuned++ }
+                        }
+                    }
+                }
+            }
+        }
+    } catch { }
+
+    Save-DobbexBackup
+    Write-DobbexLog ("USB Zero-Sleep active ({0} USB/HID controller power-saving entries disabled)." -f $usbTuned) 'OK'
+    return $usbTuned
+}
+
+function Disable-DobbexAccessibilityDelays {
+    Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_KeyDelays' | Out-Null
+    Start-DobbexBackupSession -Label 'MouseKeyboard' | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Accessibility\StickyKeys' -Name 'Flags' -Value '506' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Accessibility\Keyboard Response' -Name 'Flags' -Value '122' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Accessibility\ToggleKeys' -Name 'Flags' -Value '58' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Accessibility\MouseKeys' -Name 'Flags' -Value '62' -Type String | Out-Null
+    Save-DobbexBackup
+    Write-DobbexLog 'Disabled StickyKeys, FilterKeys, ToggleKeys & MouseKeys popups/delays.' 'OK'
+}
+
+function Invoke-DobbexActionAimOptimize {
+    param(
+        [int]$Sensitivity = 10,
+        [int]$MouseQueue = 16,
+        [int]$KeyboardQueue = 16,
+        [bool]$ApplyLinearCurve = $true,
+        [bool]$TuneUsbPower = $true,
+        [bool]$DisableAccessKeys = $true
+    )
+    Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_ActionAim' | Out-Null
+    Start-DobbexBackupSession -Label 'ActionAimInput' | Out-Null
+    Write-DobbexLog 'Applying 1:1 Raw Action Aim, MarkC Linear Curve & Zero-Delay Keyboard tuning...' 'STEP'
+
+    # 1. Disable Windows Enhance Pointer Precision & pointer smoothing immediately
+    $mKey = 'HKCU:\Control Panel\Mouse'
+    Set-DobbexRegistry -Path $mKey -Name 'MouseSpeed' -Value '0' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseThreshold1' -Value '0' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseThreshold2' -Value '0' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseTrails' -Value '0' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'SnapToDefaultButton' -Value '0' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseHoverTime' -Value '8' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'ActiveWindowTracking' -Value 0 -Type DWord | Out-Null
+    Set-DobbexMouseSpeedLive -Sensitivity $Sensitivity
+
+    # Broadcast SPI_SETMOUSE = 0x0004 with [0, 0, 0] so acceleration turns OFF right now!
+    if (Initialize-DobbexWin32Input) {
+        try {
+            [int[]]$mParams = @(0, 0, 0)
+            [void][DobbexWin32Input]::SystemParametersInfo(0x0004, 0, $mParams, 3)
+        } catch { }
+    }
+
+    # 2. Exact DPI-Aware 1:1 Linear SmoothMouseXCurve / SmoothMouseYCurve (MarkC Exact 100%/125%/150%)
+    if ($ApplyLinearCurve) {
+        $dpi = [int](Get-DobbexRegValueSafe -Path 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name 'AppliedDPI' -Default 96)
+        [byte[]]$xCurve = @(
+            0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+            0xC0,0xCC,0x0C,0x00,0x00,0x00,0x00,0x00,
+            0x80,0x99,0x19,0x00,0x00,0x00,0x00,0x00,
+            0x40,0x66,0x26,0x00,0x00,0x00,0x00,0x00,
+            0x00,0x33,0x33,0x00,0x00,0x00,0x00,0x00
+        )
+        # Default 100% DPI (96) exact 1-to-1 linear Y-curve
+        [byte[]]$yCurve = @(
+            0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+            0x00,0x00,0x38,0x00,0x00,0x00,0x00,0x00,
+            0x00,0x00,0x70,0x00,0x00,0x00,0x00,0x00,
+            0x00,0x00,0xA8,0x00,0x00,0x00,0x00,0x00,
+            0x00,0x00,0xE0,0x00,0x00,0x00,0x00,0x00
+        )
+        $scaleLabel = '100%'
+        if ($dpi -ge 140) {
+            # 150% DPI (144) exact 1-to-1 linear Y-curve
+            $scaleLabel = '150%'
+            $yCurve = @(
+                0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0x54,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0xA8,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0xFC,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0x50,0x01,0x00,0x00,0x00,0x00
+            )
+        } elseif ($dpi -ge 115) {
+            # 125% DPI (120) exact 1-to-1 linear Y-curve
+            $scaleLabel = '125%'
+            $yCurve = @(
+                0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0x46,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0x8C,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0xD2,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0x18,0x01,0x00,0x00,0x00,0x00
+            )
+        }
+        Set-DobbexRegistry -Path $mKey -Name 'SmoothMouseXCurve' -Value $xCurve -Type Binary | Out-Null
+        Set-DobbexRegistry -Path $mKey -Name 'SmoothMouseYCurve' -Value $yCurve -Type Binary | Out-Null
+        Write-DobbexLog ("Applied exact 1:1 Linear Mouse Curve calibrated for {0} Windows DPI scaling." -f $scaleLabel) 'OK'
+    }
+
+    # 3. Zero-Delay Keyboard Repeat & Queue Buffers
     Set-DobbexRegistry -Path 'HKCU:\Control Panel\Keyboard' -Name 'KeyboardDelay' -Value '0' -Type String | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Control Panel\Keyboard' -Name 'KeyboardSpeed' -Value '31' -Type String | Out-Null
-    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' -Value 1 -Type DWord | Out-Null
+    Set-DobbexInputQueueSize -MouseQueue $MouseQueue -KeyboardQueue $KeyboardQueue
 
+    # 4. USB Zero-Sleep & Accessibility Hotkey Disabler
+    if ($TuneUsbPower)      { Disable-DobbexUsbPowerSaving | Out-Null }
+    if ($DisableAccessKeys) { Disable-DobbexAccessibilityDelays }
+
+    # 5. MMCSS High Input & Frame Responsiveness
     $mmG = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'
     Set-DobbexRegistry -Path $mmG -Name 'GPU Priority' -Value 8 -Type DWord | Out-Null
     Set-DobbexRegistry -Path $mmG -Name 'Priority' -Value 6 -Type DWord | Out-Null
     Set-DobbexRegistry -Path $mmG -Name 'Scheduling Category' -Value 'High' -Type String | Out-Null
     Set-DobbexRegistry -Path $mmG -Name 'SFIO Priority' -Value 'High' -Type String | Out-Null
+
+    Save-DobbexBackup
+    Write-DobbexLog 'Action Aim & Mouse/Keyboard latency optimization complete!' 'OK'
+    return (Get-DobbexInputStatus)
+}
+
+function Reset-DobbexInputDefaults {
+    Write-DobbexLog 'Resetting Mouse & Keyboard settings to Windows 10 defaults...' 'STEP'
+    $mKey = 'HKCU:\Control Panel\Mouse'
+    Set-DobbexRegistry -Path $mKey -Name 'MouseSpeed' -Value '1' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseThreshold1' -Value '6' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseThreshold2' -Value '10' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseSensitivity' -Value '10' -Type String | Out-Null
+    Set-DobbexRegistry -Path $mKey -Name 'MouseHoverTime' -Value '400' -Type String | Out-Null
+    Remove-DobbexRegistryValue -Path $mKey -Name 'SmoothMouseXCurve' | Out-Null
+    Remove-DobbexRegistryValue -Path $mKey -Name 'SmoothMouseYCurve' | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Keyboard' -Name 'KeyboardDelay' -Value '1' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKCU:\Control Panel\Keyboard' -Name 'KeyboardSpeed' -Value '31' -Type String | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\mouclass\Parameters' -Name 'MouseDataQueueSize' -Value 100 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\kbdclass\Parameters' -Name 'KeyboardDataQueueSize' -Value 100 -Type DWord | Out-Null
+    Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\USB' -Name 'DisableSelectiveSuspend' | Out-Null
+    if (Initialize-DobbexWin32Input) {
+        try {
+            [int[]]$mDef = @(6, 10, 1)
+            [void][DobbexWin32Input]::SystemParametersInfo(0x0004, 0, $mDef, 3)
+            [void][DobbexWin32Input]::SystemParametersInfo(0x0071, 0, [IntPtr]10, 3)
+        } catch { }
+    }
+    Write-DobbexLog 'Mouse & Keyboard restored to stock Windows 10 defaults.' 'OK'
+    return (Get-DobbexInputStatus)
+}
+
+function Invoke-DobbexInputLatency {
+    param([switch]$IncludeVisuals)
+    Invoke-DobbexActionAimOptimize -Sensitivity 10 -MouseQueue 20 -KeyboardQueue 20 -ApplyLinearCurve $true -TuneUsbPower $true -DisableAccessKeys $true | Out-Null
+
     Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'MenuShowDelay' -Value '0' -Type String | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'AutoEndTasks' -Value '1' -Type String | Out-Null
     Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'HungAppTimeout' -Value '1000' -Type String | Out-Null
@@ -1807,24 +2068,61 @@ function Invoke-DobbexInputLatency {
     Write-DobbexLog 'Input response & visual tuning complete.' 'OK'
 }
 
+function Disable-DobbexPerUserServiceGroup {
+    param([string[]]$BaseNames)
+    $cnt = 0
+    foreach ($base in $BaseNames) {
+        if (Test-DobbexServiceProtected -ServiceName $base) { continue }
+        $baseKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$base"
+        if (Test-Path -LiteralPath $baseKey) {
+            Set-DobbexRegistry -Path $baseKey -Name 'Start' -Value 4 -Type DWord | Out-Null
+            $cnt++
+        }
+        foreach ($inst in @(Get-Service -Name ("{0}_*" -f $base) -ErrorAction SilentlyContinue)) {
+            try {
+                if ($inst.Status -ne 'Stopped') { Stop-Service -Name $inst.Name -Force -NoWait -ErrorAction SilentlyContinue }
+                $ik = "HKLM:\SYSTEM\CurrentControlSet\Services\$($inst.Name)"
+                if (Test-Path -LiteralPath $ik) { Set-DobbexRegistry -Path $ik -Name 'Start' -Value 4 -Type DWord | Out-Null }
+                $cnt++
+            } catch { }
+        }
+    }
+    return $cnt
+}
+
 function Invoke-DobbexServicesSafePreset {
     param($Profile = $Script:SystemProfile)
     if ($null -eq $Profile) { $Profile = Get-DobbexSystemProfile }
     Invoke-DobbexEnsureRestorePoint -Description 'DOBBEX_HEX_ServicesSafe' | Out-Null
-    $list = @('DiagTrack', 'dmwappushservice', 'RetailDemo', 'Fax', 'MapsBroker', 'WerSvc', 'RemoteRegistry', 'WMPNetworkSvc', 'diagnosticshub.standardcollector.service', 'wisvc')
+    $list = @(
+        'DiagTrack', 'dmwappushservice', 'RetailDemo', 'Fax', 'MapsBroker', 'WerSvc',
+        'wercplsupport', 'RemoteRegistry', 'WMPNetworkSvc', 'diagnosticshub.standardcollector.service',
+        'wisvc', 'PcaSvc', 'diagsvc', 'DialogBlockingService', 'MixedRealityOpenXRSvc',
+        'Wecsvc', 'MsKeyboardFilter', 'NetTcpPortSharing', 'AJRouter', 'AssignedAccessManagerSvc',
+        'MicrosoftEdgeElevationService', 'edgeupdate', 'edgeupdatem', 'gupdate', 'gupdatem'
+    )
     if ($Profile.IsSsd) { $list += 'SysMain' }
     $cnt = 0
     foreach ($s in $list) { if (Set-DobbexService -Name $s -StartupType Disabled -StopNow) { $cnt++ } }
+    $perUserSafe = @('OneSyncSvc', 'PimIndexMaintenanceSvc', 'UserDataSvc', 'UnistoreSvc', 'MessagingService', 'DevicesFlowUserSvc')
+    $cnt += (Disable-DobbexPerUserServiceGroup -BaseNames $perUserSafe)
     Save-DobbexBackup
-    Write-DobbexLog ("Disabled {0} non-essential telemetry/junk service(s)." -f $cnt) 'OK'
+    Write-DobbexLog ("Disabled {0} non-essential background & per-user telemetry service(s)." -f $cnt) 'OK'
 }
 
 function Invoke-DobbexServicesCompetitivePreset {
     param($Profile = $Script:SystemProfile)
     Invoke-DobbexServicesSafePreset -Profile $Profile
-    $extra = @('WSearch', 'TabletInputService', 'lfsvc', 'WalletService', 'PhoneSvc', 'SensorService', 'SensorDataService', 'SensrSvc', 'SharedAccess', 'WpcMonSvc', 'TapiSrv', 'TrkWks', 'CscService')
+    $extra = @(
+        'WSearch', 'TabletInputService', 'lfsvc', 'WalletService', 'PhoneSvc',
+        'SensorService', 'SensorDataService', 'SensrSvc', 'SharedAccess', 'WpcMonSvc',
+        'TapiSrv', 'TrkWks', 'CscService', 'CDPSvc', 'DusmSvc', 'DisplayEnhancementService',
+        'SEMgrSvc', 'icssvc', 'WebClient', 'FDResPub', 'fdPHost', 'SSDPSRV', 'upnphost',
+        'lmhosts', 'iphlpsvc', 'stisvc', 'SstpSvc', 'tzautoupdate', 'autotimesvc'
+    )
     $cnt = 0
     foreach ($s in $extra) { if (Set-DobbexService -Name $s -StartupType Disabled -StopNow) { $cnt++ } }
+    $cnt += (Disable-DobbexPerUserServiceGroup -BaseNames @('CDPUserSvc', 'WpnUserService'))
     Save-DobbexBackup
     Write-DobbexLog ("Maximum services trim disabled {0} additional background service(s)." -f $cnt) 'OK'
 }
@@ -1856,11 +2154,15 @@ function Set-DobbexFeatureToggle {
 
 function Restore-DobbexDefaultServices {
     Write-DobbexLog 'Restoring Windows 10 services to default startup modes...' 'STEP'
-    foreach ($s in @('WlanSvc', 'Dhcp', 'Dnscache', 'NlaSvc', 'Netman', 'AudioSrv', 'AudioEndpointBuilder', 'Spooler', 'WSearch', 'SysMain', 'W32Time', 'WinDefend')) {
+    foreach ($s in @('WlanSvc', 'Dhcp', 'Dnscache', 'NlaSvc', 'Netman', 'AudioSrv', 'AudioEndpointBuilder', 'Spooler', 'WSearch', 'SysMain', 'W32Time', 'WinDefend', 'DusmSvc', 'CDPSvc', 'TrkWks')) {
         if ($null -ne (Get-Service -Name $s -ErrorAction SilentlyContinue)) { Set-Service -Name $s -StartupType Automatic -ErrorAction SilentlyContinue }
     }
-    foreach ($s in @('wuauserv', 'BITS', 'UsoSvc', 'XblAuthManager', 'XblGameSave', 'XboxGipSvc', 'XboxNetApiSvc', 'bthserv', 'TermService', 'TabletInputService', 'lfsvc', 'PhoneSvc', 'SensorService', 'WerSvc', 'DiagTrack', 'MapsBroker', 'WinHttpAutoProxySvc')) {
+    foreach ($s in @('wuauserv', 'BITS', 'UsoSvc', 'XblAuthManager', 'XblGameSave', 'XboxGipSvc', 'XboxNetApiSvc', 'bthserv', 'TermService', 'TabletInputService', 'lfsvc', 'PhoneSvc', 'SensorService', 'WerSvc', 'DiagTrack', 'MapsBroker', 'WinHttpAutoProxySvc', 'PcaSvc', 'DisplayEnhancementService', 'FDResPub', 'fdPHost', 'SSDPSRV', 'stisvc', 'WebClient')) {
         if ($null -ne (Get-Service -Name $s -ErrorAction SilentlyContinue)) { Set-Service -Name $s -StartupType Manual -ErrorAction SilentlyContinue }
+    }
+    foreach ($ub in @('OneSyncSvc', 'PimIndexMaintenanceSvc', 'UserDataSvc', 'UnistoreSvc', 'MessagingService', 'DevicesFlowUserSvc', 'CDPUserSvc', 'WpnUserService')) {
+        $uk = "HKLM:\SYSTEM\CurrentControlSet\Services\$ub"
+        if (Test-Path -LiteralPath $uk) { Set-DobbexRegistry -Path $uk -Name 'Start' -Value 3 -Type DWord | Out-Null }
     }
     Write-DobbexLog 'Default Windows 10 services restored.' 'OK'
 }
@@ -1872,23 +2174,35 @@ function Invoke-DobbexBackgroundReduce {
     Start-DobbexBackupSession -Label 'BackgroundReduce' | Out-Null
 
     $before = @(Get-Process -ErrorAction SilentlyContinue).Count
-    Write-DobbexLog ("Trimming background load (currently {0} active processes)..." -f $before) 'STEP'
+    Write-DobbexLog ("Deep-trimming background load (currently {0} active processes)..." -f $before) 'STEP'
 
+    # Consolidate svchost processes to match installed RAM (massive process drop on restart!)
+    if ($Profile.RamTotalKB -gt 0) {
+        Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'SvcHostSplitThresholdInKB' -Value $Profile.RamTotalKB -Type DWord | Out-Null
+    }
     Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value 1 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'BackgroundModeEnabled' -Value 0 -Type DWord | Out-Null
     Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'BackgroundModeEnabled' -Value 0 -Type DWord | Out-Null
+    Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave' -Name 'BackgroundModeEnabled' -Value 0 -Type DWord | Out-Null
     Invoke-DobbexServicesSafePreset -Profile $Profile
 
-    foreach ($pn in @('YourPhone', 'PhoneExperienceHost', 'GameBar', 'GameBarFTServer', 'MicrosoftEdgeUpdate', 'SkypeBackgroundHost', 'Cortana', 'CompatTelRunner', 'wermgr', 'WerFault')) {
+    foreach ($pn in @(
+        'YourPhone', 'PhoneExperienceHost', 'GameBar', 'GameBarFTServer', 'GameBarPresenceWriter',
+        'MicrosoftEdgeUpdate', 'SkypeBackgroundHost', 'SkypeApp', 'Cortana', 'CompatTelRunner',
+        'DeviceCensus', 'wermgr', 'WerFault', 'GoogleCrashHandler', 'GoogleCrashHandler64',
+        'HxTsr', 'HxOutlook', 'HxAccounts', 'WinStore.App', 'Video.UI', 'Microsoft.Notes',
+        'MoUsoCoreWorker', 'MusNotification', 'MusNotificationUx', 'SearchProtocolHost', 'SearchFilterHost'
+    )) {
         foreach ($fp in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
             try { Stop-Process -Id $fp.Id -Force -ErrorAction Stop } catch { }
         }
     }
+    Start-Sleep -Milliseconds 300
     $freedMB = Invoke-DobbexLiveRamClean
     $after   = @(Get-Process -ErrorAction SilentlyContinue).Count
     Save-DobbexBackup
-    Write-DobbexLog ("Background load trimmed: {0} -> {1} processes | Freed ~{2} MB RAM." -f $before, $after, $freedMB) 'OK'
+    Write-DobbexLog ("Background load trimmed: {0} -> {1} processes | Freed ~{2} MB RAM (even fewer after restart!)." -f $before, $after, $freedMB) 'OK'
     return [PSCustomObject]@{ ProcsBefore = $before; ProcsAfter = $after; FreedMB = $freedMB }
 }
 
@@ -2094,21 +2408,30 @@ function Reset-DobbexWindowsDefaults {
         Set-DobbexProgress -Percent 20 -Status 'Restoring Balanced power plan & scheduler...' -Force
         Invoke-DobbexProcess -FilePath 'powercfg.exe' -Arguments '/setactive 381b4222-f694-41f0-9685-ff5bb260df2e' -TimeoutSeconds 8 | Out-Null
         Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/deletevalue disabledynamictick' -TimeoutSeconds 8 | Out-Null
+        Invoke-DobbexProcess -FilePath 'bcdedit.exe' -Arguments '/deletevalue tscsyncpolicy' -TimeoutSeconds 8 | Out-Null
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 2 -Type DWord | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'IRQ8Priority' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'IRQ13Priority' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\DXGKrnl\Parameters' -Name 'ThreadPriority' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerThrottling' -Name 'PowerThrottlingOff' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'GlobalTimerResolutionRequests' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel' -Name 'CoalescingTimerDisabled' | Out-Null
         Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' -Name 'OverlayMinFPS' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\AFD\Parameters' -Name 'FastSendDatagramThreshold' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\AFD\Parameters' -Name 'FastCopyReceiveThreshold' | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\AFD\Parameters' -Name 'DoNotHoldNicBuffers' | Out-Null
 
-        Set-DobbexProgress -Percent 50 -Status 'Restoring graphics, RAM & privacy defaults...' -Force
+        Set-DobbexProgress -Percent 50 -Status 'Restoring graphics, input, RAM & privacy defaults...' -Force
         Set-DobbexGameDvrAndMode -Optimize $false
         Set-DobbexMpo -DisableMpo $false
+        Reset-DobbexInputDefaults | Out-Null
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name 'DisablePagingExecutive' -Value 0 -Type DWord | Out-Null
         Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'SvcHostSplitThresholdInKB' -Value 3670016 -Type DWord | Out-Null
         try { Enable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue } catch { }
         Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'NetworkThrottlingIndex' -Value 10 -Type DWord | Out-Null
         Set-DobbexRegistry -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'SystemResponsiveness' -Value 20 -Type DWord | Out-Null
+        Remove-DobbexRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'NoLazyMode' | Out-Null
         Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'EnableTransparency' -Value 1 -Type DWord | Out-Null
         Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' -Name 'VisualFXSetting' -Value 0 -Type DWord | Out-Null
         Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value 0 -Type DWord | Out-Null
@@ -2647,6 +2970,13 @@ function Start-DobbexWpfGui {
                                 </StackPanel>
                             </Button>
 
+                            <Button x:Name="Nav_Input" Style="{StaticResource NavBtn}" ToolTip="Action Aim, 1:1 Raw Mouse &amp; Zero-Delay Keyboard">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 8,1 A 7,7 0 1 1 7.99,1 Z M 8,1 L 8,4.5 M 8,11.5 L 8,15 M 1,8 L 4.5,8 M 11.5,8 L 15,8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="Lbl_Input" Text="Mouse &amp; Keyboard" FontSize="12.5" FontWeight="SemiBold" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
                             <Button x:Name="Nav_Network" Style="{StaticResource NavBtn}" ToolTip="Lower Ping &amp; Fastest Gaming DNS">
                                 <StackPanel Orientation="Horizontal">
                                     <Path Data="M 8,1 A 7,7 0 1 1 7.99,1 Z M 1,8 L 15,8 M 8,1 C 5,4 5,12 8,15 M 8,1 C 11,4 11,12 8,15" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
@@ -2729,7 +3059,7 @@ function Start-DobbexWpfGui {
 
                                                 <!-- Live Before -> After Improvement Banner -->
                                                 <Border x:Name="Home_DiffBanner" Background="#13261E" BorderBrush="#1F593F" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
-                                                    <TextBlock x:Name="Home_DiffText" Text="" Foreground="#4ADE80" FontSize="12" FontWeight="SemiBold"/>
+                                                    <TextBlock x:Name="Home_DiffText" Text="" Foreground="#4ADE80" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                                 </Border>
                                             </StackPanel>
 
@@ -2808,7 +3138,7 @@ function Start-DobbexWpfGui {
                                         </Border>
                                     </UniformGrid>
 
-                                    <!-- 6 GRAPHICAL SYSTEM CHECKUP CARDS (INSTANT VISUAL BOTTLENECK MAP) -->
+                                    <!-- 6 GRAPHICAL SYSTEM CHECKUP CARDS (NON-OVERLAPPING 2-COLUMN HEADERS) -->
                                     <Grid Margin="0,0,0,7">
                                         <TextBlock Text="PC Bottleneck Checkup" Foreground="{DynamicResource TxtPrimary}" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="Home_CheckSummary" Text="" Foreground="{DynamicResource WarnAmber}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -2817,11 +3147,12 @@ function Start-DobbexWpfGui {
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,5">
-                                                    <StackPanel Orientation="Horizontal">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,6,0">
                                                         <Ellipse x:Name="ChkDot_0" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                                        <TextBlock x:Name="ChkTitle_0" Text="Power Plan Speed" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="ChkTitle_0" Text="Power Plan Speed" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock x:Name="ChkStat_0" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="ChkStat_0" Grid.Column="1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" MaxWidth="115" TextTrimming="CharacterEllipsis"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="ChkBar_0" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_0" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
@@ -2830,11 +3161,12 @@ function Start-DobbexWpfGui {
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,5">
-                                                    <StackPanel Orientation="Horizontal">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,6,0">
                                                         <Ellipse x:Name="ChkDot_1" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                                        <TextBlock x:Name="ChkTitle_1" Text="Game Mode &amp; Capture" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="ChkTitle_1" Text="Game Mode &amp; Capture" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock x:Name="ChkStat_1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="ChkStat_1" Grid.Column="1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" MaxWidth="115" TextTrimming="CharacterEllipsis"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="ChkBar_1" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_1" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
@@ -2843,11 +3175,12 @@ function Start-DobbexWpfGui {
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,5">
-                                                    <StackPanel Orientation="Horizontal">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,6,0">
                                                         <Ellipse x:Name="ChkDot_2" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                                        <TextBlock x:Name="ChkTitle_2" Text="Background Apps" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="ChkTitle_2" Text="Background Apps" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock x:Name="ChkStat_2" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="ChkStat_2" Grid.Column="1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" MaxWidth="115" TextTrimming="CharacterEllipsis"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="ChkBar_2" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_2" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
@@ -2856,11 +3189,12 @@ function Start-DobbexWpfGui {
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,5">
-                                                    <StackPanel Orientation="Horizontal">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,6,0">
                                                         <Ellipse x:Name="ChkDot_3" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                                        <TextBlock x:Name="ChkTitle_3" Text="Telemetry &amp; Disk Load" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="ChkTitle_3" Text="Telemetry &amp; Disk" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock x:Name="ChkStat_3" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="ChkStat_3" Grid.Column="1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" MaxWidth="115" TextTrimming="CharacterEllipsis"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="ChkBar_3" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_3" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
@@ -2869,11 +3203,12 @@ function Start-DobbexWpfGui {
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,5">
-                                                    <StackPanel Orientation="Horizontal">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,6,0">
                                                         <Ellipse x:Name="ChkDot_4" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                                        <TextBlock x:Name="ChkTitle_4" Text="Network Latency" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="ChkTitle_4" Text="Network Latency" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock x:Name="ChkStat_4" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="ChkStat_4" Grid.Column="1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" MaxWidth="115" TextTrimming="CharacterEllipsis"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="ChkBar_4" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_4" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
@@ -2882,11 +3217,12 @@ function Start-DobbexWpfGui {
                                         <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,5">
-                                                    <StackPanel Orientation="Horizontal">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,6,0">
                                                         <Ellipse x:Name="ChkDot_5" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                                        <TextBlock x:Name="ChkTitle_5" Text="CPU &amp; GPU Response" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="ChkTitle_5" Text="CPU &amp; GPU Speed" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock x:Name="ChkStat_5" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="ChkStat_5" Grid.Column="1" Text="..." Foreground="{DynamicResource TxtSecondary}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" MaxWidth="115" TextTrimming="CharacterEllipsis"/>
                                                 </Grid>
                                                 <ProgressBar x:Name="ChkBar_5" Style="{StaticResource VisualMeter}" Height="4" Maximum="100" Value="35" Margin="0,0,0,6"/>
                                                 <TextBlock x:Name="ChkHint_5" Text="..." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
@@ -2894,52 +3230,56 @@ function Start-DobbexWpfGui {
                                         </Border>
                                     </UniformGrid>
 
-                                    <!-- 4 QUICK 1-CLICK ACTIONS WITH GRAPHICAL ICONS -->
+                                    <!-- 4 QUICK 1-CLICK ACTIONS WITH GRAPHICAL ICONS (2-COLUMN ANTI-CLIP GRID) -->
                                     <TextBlock Text="Quick 1-Click Actions" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
                                     <UniformGrid Columns="4" Margin="-5,0,-5,0">
                                         <Button x:Name="Btn_QuickBg" Style="{StaticResource CardBtn}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
                                                     <Path Data="M 3,12 L 6,12 L 8,5 L 11,14 L 13,9 L 15,9" Stroke="{DynamicResource ToggleOnBrush}" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
                                                 </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Trim Background" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="Stop idle tasks &amp; lag" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Trim Background" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="Stop idle tasks &amp; lag" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                            </StackPanel>
+                                            </Grid>
                                         </Button>
                                         <Button x:Name="Btn_QuickRam" Style="{StaticResource CardBtn}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
                                                     <Path Data="M 3,5 L 15,5 L 15,13 L 3,13 Z M 6,3 L 6,5 M 9,3 L 9,5 M 12,3 L 12,5" Stroke="{DynamicResource OkGreen}" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
                                                 </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Free Up RAM" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="Purge standby memory" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Free Up RAM" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="Purge standby memory" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                            </StackPanel>
+                                            </Grid>
                                         </Button>
                                         <Button x:Name="Btn_QuickClean" Style="{StaticResource CardBtn}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
                                                     <Path Data="M 4,6 L 14,6 M 5.5,6 L 6.5,15 L 11.5,15 L 12.5,6 M 7,4 L 11,4" Stroke="{DynamicResource WarnAmber}" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
                                                 </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Clean Shaders" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="Temp &amp; GPU caches" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Clean Shaders" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="Temp &amp; GPU caches" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                            </StackPanel>
+                                            </Grid>
                                         </Button>
                                         <Button x:Name="Btn_QuickPlan" Style="{StaticResource CardBtn}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Border Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="{DynamicResource BgSubtle}" CornerRadius="7" Width="32" Height="32" Margin="0,0,10,0">
                                                     <Path Data="M 10,2 L 4,10 L 9,10 L 8,16 L 14,8 L 9,8 Z" Stroke="{DynamicResource AccentBlue}" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Width="18" Height="18"/>
                                                 </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Fast Power Plan" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="DOBBEX Performance" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,1,0,0"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Fast Power Plan" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="DOBBEX Performance" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                            </StackPanel>
+                                            </Grid>
                                         </Button>
                                     </UniformGrid>
                                 </StackPanel>
@@ -2997,28 +3337,28 @@ function Start-DobbexWpfGui {
                                         <StackPanel Grid.Column="0">
                                             <TextBlock Text="Speed &amp; FPS Boost" Foreground="{DynamicResource TxtPrimary}" FontSize="13.5" FontWeight="SemiBold" Margin="6,0,0,8"/>
                                             <CheckBox x:Name="Opt_PowerPlan" Style="{StaticResource VisualCheck}" Tag="PowerPlan">
-                                                <StackPanel><TextBlock Text="Fast Performance Power Plan" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Eliminates CPU sleep lag (laptop battery safe)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Fast Performance Power Plan" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Eliminates CPU sleep lag (laptop battery safe)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_CpuOptimize" Style="{StaticResource VisualCheck}" Tag="CpuOptimize">
-                                                <StackPanel><TextBlock Text="Smart CPU &amp; Timer Balance" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Adapts to your Intel/AMD generation safely" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Smart CPU &amp; Timer Balance" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Adapts to your Intel/AMD generation safely" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_CpuPriority38" Style="{StaticResource VisualCheck}" Tag="CpuPriority38">
-                                                <StackPanel><TextBlock Text="Faster Active Window Response" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Gives priority to the app or game on screen" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Faster Active Window Response" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Gives priority to the app or game on screen" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_GpuOptimize" Style="{StaticResource VisualCheck}" Tag="GpuOptimize">
-                                                <StackPanel><TextBlock Text="Graphics &amp; DirectX Tuning" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Auto-tunes NVIDIA, AMD, or Intel drivers" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Graphics &amp; DirectX Tuning" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Auto-tunes NVIDIA, AMD, or Intel drivers" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_GpuMsiMode" Style="{StaticResource VisualCheck}" Tag="GpuMsiMode">
-                                                <StackPanel><TextBlock Text="Low-Latency GPU Interrupts" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Enables MSI mode to cut frame-time spikes" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Low-Latency GPU Interrupts" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Enables MSI mode to cut frame-time spikes" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_GameModeDvr" Style="{StaticResource VisualCheck}" Tag="GameModeDvr">
-                                                <StackPanel><TextBlock Text="Game Mode ON + Recording OFF" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Stops hidden Xbox DVR capture FPS drops" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Game Mode ON + Recording OFF" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Stops hidden Xbox DVR capture FPS drops" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_RamStorage" Style="{StaticResource VisualCheck}" Tag="RamStorage">
-                                                <StackPanel><TextBlock Text="Smart RAM &amp; Drive Calibration" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Tunes memory &amp; SSD/HDD speed by hardware" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Smart RAM &amp; Drive Calibration" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Tunes memory &amp; SSD/HDD speed by hardware" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_BackgroundReduce" Style="{StaticResource VisualCheck}" Tag="BackgroundReduce">
-                                                <StackPanel><TextBlock Text="Reduce Background Processes" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Pauses idle apps &amp; frees RAM right away" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Deep Background Process Trim" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Stops idle bloat, per-user svcs &amp; frees RAM" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                         </StackPanel>
 
@@ -3026,34 +3366,34 @@ function Start-DobbexWpfGui {
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Cleanup, Network &amp; Privacy" Foreground="{DynamicResource TxtPrimary}" FontSize="13.5" FontWeight="SemiBold" Margin="6,0,0,8"/>
                                             <CheckBox x:Name="Opt_NetworkOptimize" Style="{StaticResource VisualCheck}" Tag="NetworkOptimize">
-                                                <StackPanel><TextBlock Text="Lower Ping &amp; Network Tuning" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Removes Windows network throttling &amp; delay" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Lower Ping &amp; AFD Network Tuning" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Removes network throttling &amp; NIC sleep lag" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_SafeDebloat" Style="{StaticResource VisualCheck}" Tag="SafeDebloat">
-                                                <StackPanel><TextBlock Text="Remove Windows Bloatware Apps" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Removes junk apps (keeps Store &amp; Xbox)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Remove Windows Bloatware Apps" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Removes 35+ junk apps (keeps Store &amp; Xbox)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_TelemetryPrivacy" Style="{StaticResource VisualCheck}" Tag="TelemetryPrivacy">
-                                                <StackPanel><TextBlock Text="Stop Tracking, Ads &amp; Edge BG" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Disables telemetry &amp; silent browser launch" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Stop Tracking, Ads &amp; Edge BG" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Disables 29 tasks &amp; silent browser launch" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_CleanShadersTemp" Style="{StaticResource VisualCheck}" Tag="CleanShadersTemp">
-                                                <StackPanel><TextBlock Text="Clean Temp &amp; GPU Shader Cache" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Deletes temp clutter &amp; stale shader caches" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Clean Temp &amp; GPU Shader Cache" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Deletes temp clutter &amp; stale shader caches" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_CleanWuCache" Style="{StaticResource VisualCheck}" Tag="CleanWuCache">
-                                                <StackPanel><TextBlock Text="Deep Clean (+ Update Cache)" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Also clears old Windows Update downloads" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Deep Clean (+ Update Cache)" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Also clears old Windows Update downloads" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_InputMouseKbUsb" Style="{StaticResource VisualCheck}" Tag="InputMouseKbUsb">
-                                                <StackPanel><TextBlock Text="Crisp 1:1 Mouse &amp; Fast Keyboard" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="No mouse acceleration, no USB power sleep" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="1:1 Action Aim &amp; Fast Keyboard" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="MarkC linear curve, queue trim, USB zero-sleep" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_VisualFpsTrim" Style="{StaticResource VisualCheck}" Tag="VisualFpsTrim">
-                                                <StackPanel><TextBlock Text="Trim Heavy Window Animations" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Faster desktop while keeping sharp fonts" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Trim Heavy Window Animations" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Faster desktop while keeping sharp fonts" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_ServicesSafe" Style="{StaticResource VisualCheck}" Tag="ServicesSafe">
-                                                <StackPanel><TextBlock Text="Safe Background Services Trim" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Turns off junk telemetry services safely" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Safe Background Services Trim" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Disables 30+ telemetry &amp; bloat services safely" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_ServicesComp" Style="{StaticResource VisualCheck}" Tag="ServicesComp">
-                                                <StackPanel><TextBlock Text="Maximum Services Trim (Advanced)" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Also disables Search, Sensors &amp; Wallet" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Maximum Services Trim (Advanced)" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Disables 55+ non-essential background services" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                             <CheckBox x:Name="Opt_HostsShield" Style="{StaticResource VisualCheck}" Tag="HostsShield">
-                                                <StackPanel><TextBlock Text="Block Telemetry Domains (Hosts)" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Reversible privacy shield in hosts file" Foreground="{DynamicResource TxtMuted}" FontSize="10.5"/></StackPanel>
+                                                <StackPanel><TextBlock Text="Block Telemetry Domains (Hosts)" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Reversible privacy shield in hosts file" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" TextWrapping="Wrap"/></StackPanel>
                                             </CheckBox>
                                         </StackPanel>
 
@@ -3079,6 +3419,124 @@ function Start-DobbexWpfGui {
                                     </Grid>
                                 </ScrollViewer>
                             </Border>
+                        </Grid>
+
+                        <!-- ===================================================== -->
+                        <!-- PAGE 2B: MOUSE & KEYBOARD (ACTION AIM & ZERO DELAY)   -->
+                        <!-- ===================================================== -->
+                        <Grid x:Name="Page_Input" Visibility="Collapsed">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,6,6">
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Mouse &amp; Keyboard - Action Aim &amp; Zero Delay" Foreground="{DynamicResource TxtPrimary}" FontSize="18" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Pure Windows 1:1 raw mouse registry, DPI-calibrated linear aim curve, fast key response, and zero USB sleep (no game files touched)." Foreground="{DynamicResource TxtSecondary}" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="Btn_InputOptimizeAll" Content="Optimize Aim &amp; Input" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0"/>
+                                            <Button x:Name="Btn_InputReset" Content="Reset Defaults" Style="{StaticResource DangerBtn}"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- 4 Live Input Telemetry Status Cards -->
+                                    <UniformGrid Columns="4" Margin="-5,0,-5,12">
+                                        <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
+                                            <StackPanel>
+                                                <TextBlock Text="MOUSE ACCELERATION" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="In_AccelVal" Text="Checking..." Foreground="{DynamicResource OkGreen}" FontSize="14" FontWeight="Bold" Margin="0,4,0,2"/>
+                                                <TextBlock Text="1:1 raw pixel tracking" Foreground="{DynamicResource TxtSecondary}" FontSize="10.5"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
+                                            <StackPanel>
+                                                <TextBlock Text="WINDOWS SENSITIVITY" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="In_SensVal" Text="10 / 20" Foreground="{DynamicResource TxtPrimary}" FontSize="14" FontWeight="Bold" Margin="0,4,0,2"/>
+                                                <TextBlock x:Name="In_DpiVal" Text="DPI Scale: 100%" Foreground="{DynamicResource TxtSecondary}" FontSize="10.5"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
+                                            <StackPanel>
+                                                <TextBlock Text="INPUT QUEUE BUFFERS" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="In_QueueVal" Text="M: 100 / K: 100" Foreground="{DynamicResource ToggleOnBrush}" FontSize="14" FontWeight="Bold" Margin="0,4,0,2"/>
+                                                <TextBlock Text="Lower = snappier response" Foreground="{DynamicResource TxtSecondary}" FontSize="10.5"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource Card}" Margin="5" Padding="12,10">
+                                            <StackPanel>
+                                                <TextBlock Text="USB POLLING POWER" Foreground="{DynamicResource TxtMuted}" FontSize="9.5" FontWeight="Bold"/>
+                                                <TextBlock x:Name="In_UsbVal" Text="Default" Foreground="{DynamicResource WarnAmber}" FontSize="14" FontWeight="Bold" Margin="0,4,0,2"/>
+                                                <TextBlock Text="1000Hz-8000Hz anti-drop" Foreground="{DynamicResource TxtSecondary}" FontSize="10.5"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <!-- Action Aim & Input Options -->
+                                    <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="14,12">
+                                        <StackPanel>
+                                            <TextBlock Text="Action Aim &amp; Zero-Delay Registry Package" Foreground="{DynamicResource TxtPrimary}" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                            <CheckBox x:Name="In_ChkLinear" Style="{StaticResource VisualCheck}" IsChecked="True">
+                                                <StackPanel>
+                                                    <TextBlock Text="True 1:1 Raw Action Aim (MarkC DPI-Calibrated Linear Curve + Zero Acceleration)" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="Removes Windows pointer acceleration immediately and writes exact 1:1 linear X/Y curves for consistent flicks &amp; headshots." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </CheckBox>
+                                            <CheckBox x:Name="In_ChkUsb" Style="{StaticResource VisualCheck}" IsChecked="True">
+                                                <StackPanel>
+                                                    <TextBlock Text="USB Zero-Sleep &amp; High-Polling Rate Stability (1000Hz / 4000Hz / 8000Hz)" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="Turns off USB Selective Suspend &amp; HID controller idle power-saving so mouse movement never stutters or drops packets." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </CheckBox>
+                                            <CheckBox x:Name="In_ChkKeys" Style="{StaticResource VisualCheck}" IsChecked="True">
+                                                <StackPanel>
+                                                    <TextBlock Text="Instant Keyboard Response &amp; Kill StickyKeys / FilterKeys Delays" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="Sets KeyboardDelay=0, KeyboardSpeed=31, and disables StickyKeys/FilterKeys/ToggleKeys popups during fast movement." Foreground="{DynamicResource TxtMuted}" FontSize="11" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </CheckBox>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Windows Pointer Sensitivity 1-Click Presets (Instant Live Apply) -->
+                                    <TextBlock Text="Windows Pointer Speed (Instant Live Apply - 6/11 is Exact 1:1 Raw)" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                    <UniformGrid Columns="5" Margin="-5,0,-5,12">
+                                        <Button x:Name="Btn_Sens6" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="4/11 (Slow)" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Value: 6 (0.5x)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Sens8" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="5/11 (Control)" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Value: 8 (0.75x)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Sens10" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="6/11 (Exact 1:1)" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Recommended (1.0x)" Foreground="{DynamicResource ToggleOnBrush}" FontSize="10.5" Margin="0,2,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Sens12" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="7/11 (Fast)" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Value: 12 (1.5x)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Sens14" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="8/11 (Very Fast)" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Value: 14 (2.0x)" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0"/></StackPanel>
+                                        </Button>
+                                    </UniformGrid>
+
+                                    <!-- Mouse & Keyboard Data Queue Size Presets -->
+                                    <TextBlock Text="Mouse &amp; Keyboard Queue Buffer Size (mouclass / kbdclass)" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                    <UniformGrid Columns="4" Margin="-5,0,-5,0">
+                                        <Button x:Name="Btn_Queue16" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="16 - Pro Action Aim" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Ultra-snappy lowest buffer for 1000Hz mice" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0" TextWrapping="Wrap"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Queue20" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="20 - Balanced Low-Lag" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Best mix of zero-lag &amp; smooth stability" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0" TextWrapping="Wrap"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Queue32" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="32 - 4K / 8K Hz Mice" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Prevents dropped packets on 4000-8000Hz" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0" TextWrapping="Wrap"/></StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_Queue100" Style="{StaticResource CardBtn}">
+                                            <StackPanel><TextBlock Text="100 - Win10 Default" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Restore stock Windows queue buffer size" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,2,0,0" TextWrapping="Wrap"/></StackPanel>
+                                        </Button>
+                                    </UniformGrid>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Grid>
 
                         <!-- ===================================================== -->
@@ -3207,16 +3665,16 @@ function Start-DobbexWpfGui {
                                     <TextBlock Text="Windows 10 Power Plan Switcher" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
                                     <UniformGrid Columns="4" Margin="-5,0,-5,12">
                                         <Button x:Name="Btn_PlanDobbex" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="DOBBEX Performance" Foreground="{DynamicResource TxtPrimary}" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Best speed &amp; balanced thermals" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="DOBBEX Performance" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Best speed &amp; balanced thermals" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_PlanHigh" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="High Performance" Foreground="{DynamicResource TxtPrimary}" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Built-in Windows fast mode" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="High Performance" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Built-in Windows fast mode" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_PlanBalanced" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="Balanced" Foreground="{DynamicResource TxtPrimary}" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Standard Windows default" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="Balanced" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Standard Windows default" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_PlanSaver" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="Power Saver" Foreground="{DynamicResource TxtPrimary}" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Maximum laptop battery life" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="Power Saver" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Maximum laptop battery life" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                     </UniformGrid>
 
@@ -3224,16 +3682,16 @@ function Start-DobbexWpfGui {
                                     <TextBlock Text="CPU Foreground Scheduler Preset (Win32PrioritySeparation)" Foreground="{DynamicResource TxtSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
                                     <UniformGrid Columns="4" Margin="-5,0,-5,12">
                                         <Button x:Name="Btn_Prio38" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="38 (0x26) Recommended" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Smoothest frametimes &amp; low input lag" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="38 (0x26) Recommended" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Smoothest frametimes &amp; low input lag" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_Prio42" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="42 (0x2A) Snappy Input" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Short fixed quantum for instant response" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="42 (0x2A) Snappy Input" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Short fixed quantum for instant response" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_Prio26" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="26 (0x1A) Max Throughput" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Longer slices for higher average FPS" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="26 (0x1A) Max Throughput" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Longer slices for higher average FPS" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                         <Button x:Name="Btn_Prio2" Style="{StaticResource CardBtn}">
-                                            <StackPanel><TextBlock Text="2 (0x02) Win10 Default" Foreground="{DynamicResource TxtPrimary}" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Standard Windows 10 stock scheduler" Foreground="{DynamicResource TxtMuted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+                                            <StackPanel><TextBlock Text="2 (0x02) Win10 Default" Foreground="{DynamicResource TxtPrimary}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="Standard Windows 10 stock scheduler" Foreground="{DynamicResource TxtMuted}" FontSize="10.5" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
                                         </Button>
                                     </UniformGrid>
 
@@ -3431,9 +3889,9 @@ function Start-DobbexWpfGui {
         'RootBorder', 'TitleBar', 'Hdr_RestoreDot', 'Hdr_RestoreText', 'Hdr_OsText', 'Btn_ThemeToggle',
         'Btn_Minimize', 'Btn_MaxRestore', 'Btn_Close',
         'RailCol', 'Btn_ToggleRail', 'Btn_RailRefresh',
-        'Lbl_Collapse', 'Lbl_Home', 'Lbl_Optimize', 'Lbl_Network', 'Lbl_Tools', 'Lbl_Backup', 'Lbl_Terms', 'Lbl_Refresh',
-        'Nav_Home', 'Nav_Optimize', 'Nav_Network', 'Nav_Tools', 'Nav_Backup', 'Nav_Terms',
-        'Page_Home', 'Page_Optimize', 'Page_Network', 'Page_Tools', 'Page_Backup', 'Page_Terms',
+        'Lbl_Collapse', 'Lbl_Home', 'Lbl_Optimize', 'Lbl_Input', 'Lbl_Network', 'Lbl_Tools', 'Lbl_Backup', 'Lbl_Terms', 'Lbl_Refresh',
+        'Nav_Home', 'Nav_Optimize', 'Nav_Input', 'Nav_Network', 'Nav_Tools', 'Nav_Backup', 'Nav_Terms',
+        'Page_Home', 'Page_Optimize', 'Page_Input', 'Page_Network', 'Page_Tools', 'Page_Backup', 'Page_Terms',
         'Home_ScoreArc', 'Home_ScoreNum', 'Home_ScoreGrade', 'Home_ProfileTitle', 'Home_ProfileBadge',
         'Home_HardwareLine', 'Home_DiffBanner', 'Home_DiffText',
         'Btn_SmartOptimize', 'Btn_HomeRefresh', 'Btn_HomeCustomize',
@@ -3457,6 +3915,10 @@ function Start-DobbexWpfGui {
         'Tog_GameMode', 'Tog_DisableGameDvr', 'Tog_Hags', 'Tog_DisableMpo', 'Tog_DarkTheme', 'Tog_ShowFileExt',
         'Tog_DisableTransparency', 'Tog_DisableBgApps', 'Tog_DisablePowerThrottle', 'Tog_DisableWinUpdate',
         'Tog_DisableXboxSvc', 'Tog_DisablePrint', 'Tog_DisableBluetooth', 'Tog_DisableRdp', 'Tog_DisableSearch',
+        'Btn_InputOptimizeAll', 'Btn_InputReset', 'In_AccelVal', 'In_SensVal', 'In_DpiVal', 'In_QueueVal', 'In_UsbVal',
+        'In_ChkLinear', 'In_ChkUsb', 'In_ChkKeys',
+        'Btn_Sens6', 'Btn_Sens8', 'Btn_Sens10', 'Btn_Sens12', 'Btn_Sens14',
+        'Btn_Queue16', 'Btn_Queue20', 'Btn_Queue32', 'Btn_Queue100',
         'Btn_NetOpt', 'Btn_NetPing', 'Btn_NetRepair', 'Net_PingAvg', 'Net_PingJitter', 'Net_PingLoss', 'Net_PingQual', 'Net_PingBar', 'Net_BenchSummary', 'Btn_NetBench',
         'Btn_Dns_Cloudflare', 'Btn_Dns_Google', 'Btn_Dns_Quad9', 'Btn_Dns_OpenDNS', 'Btn_Dns_AdGuard', 'Btn_Dns_AutoDHCP',
         'DnsMs_Cloudflare', 'DnsMs_Google', 'DnsMs_Quad9', 'DnsMs_OpenDNS', 'DnsMs_AdGuard',
@@ -3722,6 +4184,43 @@ function Start-DobbexWpfGui {
                 } finally { $Script:SuppressToggleEvents = $false }
             }
 
+            # Mouse & Keyboard Live Telemetry + Active Preset Highlights
+            try {
+                $inp = Get-DobbexInputStatus
+                if ($inp.AccelDisabled) {
+                    $ctrl['In_AccelVal'].Text       = 'OFF (1:1 Raw)'
+                    $ctrl['In_AccelVal'].Foreground = $brGreen
+                } else {
+                    $ctrl['In_AccelVal'].Text       = 'ON (Delay)'
+                    $ctrl['In_AccelVal'].Foreground = $brAmber
+                }
+                $ctrl['In_SensVal'].Text  = ("{0} / 20" -f $inp.Sensitivity)
+                $ctrl['In_DpiVal'].Text   = ("Windows DPI Scale: {0}%" -f $inp.ScalePercent)
+                $ctrl['In_QueueVal'].Text = ("M: {0} / K: {1}" -f $inp.MouseQueue, $inp.KeyboardQueue)
+                if ($inp.UsbZeroSleep) {
+                    $ctrl['In_UsbVal'].Text       = 'Zero-Sleep ON'
+                    $ctrl['In_UsbVal'].Foreground = $brGreen
+                } else {
+                    $ctrl['In_UsbVal'].Text       = 'Default Sleep'
+                    $ctrl['In_UsbVal'].Foreground = $brAmber
+                }
+                foreach ($sb in @('Btn_Sens6', 'Btn_Sens8', 'Btn_Sens10', 'Btn_Sens12', 'Btn_Sens14')) { $ctrl[$sb].BorderBrush = $hairBr }
+                switch ([int]$inp.Sensitivity) {
+                    6  { $ctrl['Btn_Sens6'].BorderBrush  = $brBlue }
+                    8  { $ctrl['Btn_Sens8'].BorderBrush  = $brBlue }
+                    10 { $ctrl['Btn_Sens10'].BorderBrush = $brBlue }
+                    12 { $ctrl['Btn_Sens12'].BorderBrush = $brBlue }
+                    14 { $ctrl['Btn_Sens14'].BorderBrush = $brBlue }
+                }
+                foreach ($qb in @('Btn_Queue16', 'Btn_Queue20', 'Btn_Queue32', 'Btn_Queue100')) { $ctrl[$qb].BorderBrush = $hairBr }
+                switch ([int]$inp.MouseQueue) {
+                    16  { $ctrl['Btn_Queue16'].BorderBrush  = $brBlue }
+                    20  { $ctrl['Btn_Queue20'].BorderBrush  = $brBlue }
+                    32  { $ctrl['Btn_Queue32'].BorderBrush  = $brBlue }
+                    100 { $ctrl['Btn_Queue100'].BorderBrush = $brBlue }
+                }
+            } catch { }
+
             # Backup Snapshots List
             $bks = @(Get-DobbexBackupsList)
             if ($bks.Count -gt 0) {
@@ -3917,6 +4416,7 @@ try {
     $navItems = @(
         @{ Btn = 'Nav_Home';     Page = 'Page_Home' },
         @{ Btn = 'Nav_Optimize'; Page = 'Page_Optimize' },
+        @{ Btn = 'Nav_Input';    Page = 'Page_Input' },
         @{ Btn = 'Nav_Network';  Page = 'Page_Network' },
         @{ Btn = 'Nav_Tools';    Page = 'Page_Tools' },
         @{ Btn = 'Nav_Backup';   Page = 'Page_Backup' },
@@ -3947,7 +4447,7 @@ try {
         $b.Add_Click({ param($s, $e) & $switchPage ([string]$s.Tag) })
     }
 
-    $railLabels = @('Lbl_Collapse', 'Lbl_Home', 'Lbl_Optimize', 'Lbl_Network', 'Lbl_Tools', 'Lbl_Backup', 'Lbl_Terms', 'Lbl_Refresh')
+    $railLabels = @('Lbl_Collapse', 'Lbl_Home', 'Lbl_Optimize', 'Lbl_Input', 'Lbl_Network', 'Lbl_Tools', 'Lbl_Backup', 'Lbl_Terms', 'Lbl_Refresh')
     $ctrl['Btn_ToggleRail'].Add_Click({
         try {
             $Script:RailExpanded = -not $Script:RailExpanded
@@ -3968,7 +4468,7 @@ try {
             if ($e.ClickCount -eq 2) {
                 if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) { $window.WindowState = [System.Windows.WindowState]::Normal }
                 else { $window.WindowState = [System.Windows.WindowState]::Maximized }
-            } else {
+            } elseif ($e.LeftButton -eq [System.Windows.Input.MouseButtonState]::Pressed) {
                 $window.DragMove()
             }
         } catch { }
@@ -4111,6 +4611,22 @@ try {
         } catch { }
     })
 
+    # Post-Optimization "Restart Now / Do It Later" Prompt Helper
+    $promptRestart = {
+        param([string]$Title, [string]$Summary)
+        try {
+            $body = ("{0}`r`n`r`nRestart Windows 10 now to fully apply all settings?`r`nClick YES to restart now, or NO to do it later." -f $Summary)
+            $ans = [System.Windows.MessageBox]::Show($body, $Title, 'YesNo', 'Information')
+            if ($ans -eq 'Yes') {
+                & $appendLog ("[{0}] [STEP] Restarting Windows 10 in 3 seconds to apply optimizations..." -f (Get-Date -Format 'HH:mm:ss'))
+                Start-Process -FilePath 'shutdown.exe' -ArgumentList '/r /t 3'
+            } else {
+                $ctrl['Footer_Text'].Text = 'Settings saved! Restart Windows 10 later to activate all changes.'
+                & $appendLog ("[{0}] [INFO] User chose to restart later. Restart when ready to finish applying." -f (Get-Date -Format 'HH:mm:ss'))
+            }
+        } catch { }
+    }
+
     # Home Page Button Handlers
     $ctrl['Btn_HomeCustomize'].Add_Click({ & $pickBest; & $switchPage 'Page_Optimize' })
     $ctrl['Btn_SmartOptimize'].Add_Click({
@@ -4121,22 +4637,23 @@ try {
             param($res, $err)
             & $renderAll
             if ($null -ne $res -and -not $err) {
-                [System.Windows.MessageBox]::Show(
-                    ("DOBBEX HEX Smart Optimize Complete!`r`n`r`nPC Score: {0}/100 -> {1}/100`r`nBackground Processes: {2} -> {3}`r`nFree RAM: {4} MB -> {5} MB`r`n`r`nA System Restore Point & backup snapshot were saved automatically.`r`nRestart Windows 10 to activate all improvements." -f $res.ScoreBefore, $res.ScoreAfter, $res.ProcsBefore, $res.ProcsAfter, $res.RamFreeBefore, $res.RamFreeAfter),
-                    'DOBBEX HEX - Windows 10 Optimizer', 'OK', 'Information'
-                ) | Out-Null
+                $sum = ("DOBBEX HEX Smart Optimize Complete!`r`n`r`nPC Score: {0}/100 -> {1}/100`r`nBackground Processes: {2} -> {3} (drops even lower after restart)`r`nFree RAM: {4} MB -> {5} MB`r`n`r`nA System Restore Point & backup snapshot were saved automatically." -f $res.ScoreBefore, $res.ScoreAfter, $res.ProcsBefore, $res.ProcsAfter, $res.RamFreeBefore, $res.RamFreeAfter)
+                & $promptRestart 'DOBBEX HEX - Restart to Apply Settings?' $sum
             }
         }
     })
 
     $ctrl['Btn_QuickBg'].Add_Click({
-        & $startBgJob 'Trimming background apps & processes...' {
+        & $startBgJob 'Deep-trimming background apps, services & RAM...' {
             param($arg)
             return (Invoke-DobbexBackgroundReduce)
         } $null {
             param($res, $err)
             & $renderAll
-            if ($null -ne $res -and -not $err) { $ctrl['Footer_Text'].Text = ("Background processes: {0} -> {1} | Freed ~{2} MB RAM" -f $res.ProcsBefore, $res.ProcsAfter, $res.FreedMB) }
+            if ($null -ne $res -and -not $err) {
+                $ctrl['Footer_Text'].Text = ("Background processes: {0} -> {1} | Freed ~{2} MB RAM" -f $res.ProcsBefore, $res.ProcsAfter, $res.FreedMB)
+                & $promptRestart 'DOBBEX HEX - Background Trim Complete' ("Background Processes: {0} -> {1} | Freed ~{2} MB RAM.`r`nMore background services & svchost processes will stay closed after reboot." -f $res.ProcsBefore, $res.ProcsAfter, $res.FreedMB)
+            }
         }
     })
     $doQuickRam = {
@@ -4187,12 +4704,72 @@ try {
             } $selArr {
                 param($res, $err)
                 & $renderAll
-                if (-not $err -and $null -ne $Script:AiPlan) { $ctrl['Footer_Text'].Text = ("Optimizations complete! New Score: {0}/100" -f $Script:AiPlan.HealthScore) }
+                if (-not $err -and $null -ne $Script:AiPlan) {
+                    $ctrl['Footer_Text'].Text = ("Optimizations complete! New Score: {0}/100" -f $Script:AiPlan.HealthScore)
+                    & $promptRestart 'DOBBEX HEX - Optimizations Applied' ("Selected Windows 10 optimizations applied cleanly!`r`nNew PC Score: {0}/100 ({1})" -f $Script:AiPlan.HealthScore, $Script:AiPlan.ScoreGrade)
+                }
             }
         } catch {
             & $appendLog ("[ERROR] Apply Selected: {0}" -f $_.Exception.Message)
         }
     })
+
+    # Mouse & Keyboard (Action Aim & Zero-Delay Input) Page Handlers
+    $ctrl['Btn_InputOptimizeAll'].Add_Click({
+        try {
+            $cfgIn = [PSCustomObject]@{
+                ApplyLinear = ($ctrl['In_ChkLinear'].IsChecked -eq $true)
+                TuneUsb     = ($ctrl['In_ChkUsb'].IsChecked -eq $true)
+                DisableKeys = ($ctrl['In_ChkKeys'].IsChecked -eq $true)
+            }
+            & $startBgJob 'Optimizing 1:1 Action Aim, Mouse Curve, Keyboards & USB Polling...' {
+                param($c)
+                return (Invoke-DobbexActionAimOptimize -Sensitivity 10 -MouseQueue 16 -KeyboardQueue 16 -ApplyLinearCurve $c.ApplyLinear -TuneUsbPower $c.TuneUsb -DisableAccessKeys $c.DisableKeys)
+            } $cfgIn {
+                param($res, $err)
+                & $renderAll
+                if (-not $err) {
+                    $ctrl['Footer_Text'].Text = 'Action Aim & Mouse/Keyboard latency optimization applied.'
+                    & $promptRestart 'DOBBEX HEX - Mouse & Keyboard Optimized' '1:1 Raw Action Aim (MarkC Linear Curve), Zero Acceleration, Low-Latency Queues (16) & USB Zero-Sleep applied!'
+                }
+            }
+        } catch {
+            & $appendLog ("[ERROR] Input optimize: {0}" -f $_.Exception.Message)
+        }
+    })
+    $ctrl['Btn_InputReset'].Add_Click({
+        $ans = [System.Windows.MessageBox]::Show('Reset Mouse & Keyboard settings back to Windows 10 defaults?', 'DOBBEX HEX - Reset Input', 'YesNo', 'Question')
+        if ($ans -eq 'Yes') {
+            & $startBgJob 'Resetting Mouse & Keyboard to Windows 10 defaults...' { param($arg) return (Reset-DobbexInputDefaults) } $null {
+                param($res, $err); & $renderAll
+                if (-not $err) { & $promptRestart 'DOBBEX HEX - Input Defaults Restored' 'Mouse & Keyboard settings were restored to stock Windows 10 defaults.' }
+            }
+        }
+    })
+    foreach ($sp in @(@{B='Btn_Sens6';V=6}, @{B='Btn_Sens8';V=8}, @{B='Btn_Sens10';V=10}, @{B='Btn_Sens12';V=12}, @{B='Btn_Sens14';V=14})) {
+        $btn = $ctrl[$sp.B]; $btn.Tag = $sp.V
+        $btn.Add_Click({
+            param($s, $e)
+            $sv = [int]$s.Tag
+            & $startBgJob ("Setting Windows Pointer Speed to {0}/20..." -f $sv) { param($x) Set-DobbexMouseSpeedLive -Sensitivity ([int]$x) } $sv {
+                param($res, $err, $a); & $renderAll; if (-not $err) { $ctrl['Footer_Text'].Text = ("Pointer speed applied live ({0}/20)." -f $a) }
+            }
+        })
+    }
+    foreach ($qp in @(@{B='Btn_Queue16';V=16}, @{B='Btn_Queue20';V=20}, @{B='Btn_Queue32';V=32}, @{B='Btn_Queue100';V=100})) {
+        $btn = $ctrl[$qp.B]; $btn.Tag = $qp.V
+        $btn.Add_Click({
+            param($s, $e)
+            $qv = [int]$s.Tag
+            & $startBgJob ("Setting Mouse & Keyboard Queue Size to {0}..." -f $qv) { param($x) Set-DobbexInputQueueSize -MouseQueue ([int]$x) -KeyboardQueue ([int]$x) } $qv {
+                param($res, $err, $a); & $renderAll
+                if (-not $err) {
+                    $ctrl['Footer_Text'].Text = ("Input queue buffer set to {0} (restart to activate)." -f $a)
+                    & $promptRestart 'DOBBEX HEX - Input Queue Updated' ("Mouse & Keyboard queue buffer size set to {0}." -f $a)
+                }
+            }
+        })
+    }
 
     $doUndoBackup = {
         $ans = [System.Windows.MessageBox]::Show('Undo changes using your latest DOBBEX HEX backup snapshot?', 'DOBBEX HEX - Undo Backup', 'YesNo', 'Question')
@@ -4203,7 +4780,10 @@ try {
             } $null {
                 param($res, $err)
                 & $renderAll
-                if (-not $err) { $ctrl['Footer_Text'].Text = 'Backup restored. Restart PC to finish.' }
+                if (-not $err) {
+                    $ctrl['Footer_Text'].Text = 'Backup restored. Restart PC to finish.'
+                    & $promptRestart 'DOBBEX HEX - Backup Restored' 'Your previous Windows 10 settings backup has been restored.'
+                }
             }
         }
     }
@@ -4212,8 +4792,12 @@ try {
 
     # Network & Visual DNS Cards
     $ctrl['Btn_NetOpt'].Add_Click({
-        & $startBgJob 'Optimizing Windows 10 network stack...' { param($arg) Invoke-DobbexNetworkOptimize } $null {
-            param($res, $err); & $renderAll; if (-not $err) { $ctrl['Footer_Text'].Text = 'Network optimized for lower ping.' }
+        & $startBgJob 'Optimizing Windows 10 network stack & AFD sockets...' { param($arg) Invoke-DobbexNetworkOptimize } $null {
+            param($res, $err); & $renderAll
+            if (-not $err) {
+                $ctrl['Footer_Text'].Text = 'Network optimized for lower ping.'
+                & $promptRestart 'DOBBEX HEX - Network Optimized' 'Windows 10 TCP/IP, AFD gaming sockets, Nagle disabler & NIC power tuning applied!'
+            }
         }
     })
     $ctrl['Btn_NetPing'].Add_Click({
@@ -4350,7 +4934,11 @@ try {
         $ans = [System.Windows.MessageBox]::Show('Reset ALL DOBBEX HEX tweaks back to safe Windows 10 defaults?', 'DOBBEX HEX - Reset Defaults', 'YesNo', 'Warning')
         if ($ans -eq 'Yes') {
             & $startBgJob 'Resetting to Windows 10 defaults...' { param($arg) return (Reset-DobbexWindowsDefaults) } $null {
-                param($res, $err); & $renderAll; if (-not $err) { $ctrl['Footer_Text'].Text = 'Windows 10 defaults restored. Restart recommended.' }
+                param($res, $err); & $renderAll
+                if (-not $err) {
+                    $ctrl['Footer_Text'].Text = 'Windows 10 defaults restored. Restart recommended.'
+                    & $promptRestart 'DOBBEX HEX - Defaults Restored' 'All DOBBEX HEX tweaks have been reset back to stock Windows 10 defaults.'
+                }
             }
         }
     }
