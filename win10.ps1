@@ -30,8 +30,8 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 
 $Script:AppName         = 'DOBBEX HEX'
-$Script:AppSubtitle     = 'WINDOWS 10 ULTIMATE GAMING & PERFORMANCE ENGINE'
-$Script:AppVersion      = '2.0.0'
+$Script:AppSubtitle     = 'WINDOWS 10 GAMING & PERFORMANCE UTILITY'
+$Script:AppVersion      = '3.0.0'
 $Script:AppWebsite      = 'https://dobbexhex.com'
 $Script:RemoteUrl       = 'https://dobbexhex.com/win10'
 $Script:BaseDir         = Join-Path $env:SystemDrive 'DobbexHex'
@@ -42,6 +42,7 @@ $Script:LogFile         = Join-Path $Script:LogDir ("dobbex_win10_{0}.log" -f $S
 $Script:ActiveBackup    = $null
 $Script:SystemProfile   = $null
 $Script:AiPlan          = $null
+$Script:ToggleStates    = $null
 $Script:UiMode          = 'CLI'
 $Script:UiLogCallback   = $null
 $Script:UiProgCallback  = $null
@@ -2683,11 +2684,206 @@ function Reset-DobbexWindowsDefaults {
 }
 
 # ==============================================================================
-# SECTION 6: DARK NEON CYBER-HEX WPF DESKTOP GUI
+# SECTION 5H: LIVE SYSTEM TOGGLE ENGINE & BATCH SELECTED TWEAKS RUNNER
+# ==============================================================================
+
+function Get-DobbexRegValueSafe {
+    param([string]$Path, [string]$Name, $Default = $null)
+    try {
+        if (Test-Path -LiteralPath $Path) {
+            $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+            if (@($item.GetValueNames()) -contains $Name) {
+                return $item.GetValue($Name)
+            }
+        }
+    } catch { }
+    return $Default
+}
+
+function Test-DobbexServiceDisabled {
+    param([string]$Name)
+    try {
+        $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if ($null -ne $svc) { return ($svc.StartType -eq 'Disabled') }
+    } catch { }
+    return $false
+}
+
+function Get-DobbexLiveToggleStates {
+    $gmVal    = Get-DobbexRegValueSafe -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled' -Default 0
+    $dvrVal   = Get-DobbexRegValueSafe -Path 'HKCU:\System\GameConfigStore' -Name 'GameDVR_Enabled' -Default 1
+    $hagsVal  = Get-DobbexRegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode' -Default 1
+    $mpoVal   = Get-DobbexRegValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' -Name 'OverlayTestMode' -Default 0
+    $darkVal  = Get-DobbexRegValueSafe -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -Default 1
+    $extVal   = Get-DobbexRegValueSafe -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'HideFileExt' -Default 1
+    $transVal = Get-DobbexRegValueSafe -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'EnableTransparency' -Default 1
+    $bgVal    = Get-DobbexRegValueSafe -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Default 0
+    $ptVal    = Get-DobbexRegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Default 0
+
+    $states = [PSCustomObject]@{
+        GameMode              = ($gmVal -eq 1)
+        DisableGameDvr        = ($dvrVal -eq 0)
+        Hags                  = ($hagsVal -eq 2)
+        DisableMpo            = ($mpoVal -eq 5)
+        DarkTheme             = ($darkVal -eq 0)
+        ShowFileExt           = ($extVal -eq 0)
+        DisableTransparency   = ($transVal -eq 0)
+        DisableBgApps         = ($bgVal -eq 1)
+        DisablePowerThrottle  = ($ptVal -eq 1)
+        DisableWinUpdate      = (Test-DobbexServiceDisabled -Name 'wuauserv')
+        DisableXboxSvc        = (Test-DobbexServiceDisabled -Name 'XblAuthManager')
+        DisablePrint          = (Test-DobbexServiceDisabled -Name 'Spooler')
+        DisableBluetooth      = (Test-DobbexServiceDisabled -Name 'bthserv')
+        DisableRdp            = (Test-DobbexServiceDisabled -Name 'TermService')
+        DisableSearch         = (Test-DobbexServiceDisabled -Name 'WSearch')
+    }
+    $Script:ToggleStates = $states
+    return $states
+}
+
+function Set-DobbexLiveToggle {
+    param(
+        [Parameter(Mandatory = $true)][string]$ToggleKey,
+        [Parameter(Mandatory = $true)][bool]$Enabled
+    )
+
+    Start-DobbexBackupSession -Label ("Toggle_{0}" -f $ToggleKey) | Out-Null
+
+    switch ($ToggleKey) {
+        'GameMode' {
+            $v = if ($Enabled) { 1 } else { 0 }
+            Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AllowAutoGameMode' -Value $v -Type DWord | Out-Null
+            Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled' -Value $v -Type DWord | Out-Null
+            Write-DobbexLog ("Windows 10 Game Mode -> {0}." -f $(if ($Enabled) { 'ON' } else { 'OFF' })) 'OK'
+        }
+        'DisableGameDvr' {
+            Set-DobbexGameDvrAndMode -Optimize $Enabled
+        }
+        'Hags' {
+            Set-DobbexHags -Enable $Enabled
+        }
+        'DisableMpo' {
+            Set-DobbexMpo -DisableMpo $Enabled
+        }
+        'DarkTheme' {
+            $lightVal = if ($Enabled) { 0 } else { 1 }
+            $pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+            Set-DobbexRegistry -Path $pers -Name 'AppsUseLightTheme' -Value $lightVal -Type DWord | Out-Null
+            Set-DobbexRegistry -Path $pers -Name 'SystemUsesLightTheme' -Value $lightVal -Type DWord | Out-Null
+            Write-DobbexLog ("Windows Dark Mode -> {0}." -f $(if ($Enabled) { 'ENABLED' } else { 'LIGHT MODE' })) 'OK'
+        }
+        'ShowFileExt' {
+            $hideVal = if ($Enabled) { 0 } else { 1 }
+            Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'HideFileExt' -Value $hideVal -Type DWord | Out-Null
+            Write-DobbexLog ("File Explorer File Extensions -> {0}." -f $(if ($Enabled) { 'VISIBLE' } else { 'HIDDEN' })) 'OK'
+        }
+        'DisableTransparency' {
+            $tVal = if ($Enabled) { 0 } else { 1 }
+            Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'EnableTransparency' -Value $tVal -Type DWord | Out-Null
+            Write-DobbexLog ("Transparency Effects -> {0}." -f $(if ($Enabled) { 'DISABLED (FPS Boost)' } else { 'ENABLED' })) 'OK'
+        }
+        'DisableBgApps' {
+            $bVal = if ($Enabled) { 1 } else { 0 }
+            Set-DobbexRegistry -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value $bVal -Type DWord | Out-Null
+            Write-DobbexLog ("Background UWP Apps -> {0}." -f $(if ($Enabled) { 'DISABLED' } else { 'ENABLED' })) 'OK'
+        }
+        'DisablePowerThrottle' {
+            $pVal = if ($Enabled) { 1 } else { 0 }
+            Set-DobbexRegistry -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -Value $pVal -Type DWord | Out-Null
+            Write-DobbexLog ("Power Throttling -> {0}." -f $(if ($Enabled) { 'DISABLED (Max Clocks)' } else { 'DEFAULT ADAPTIVE' })) 'OK'
+        }
+        'DisableWinUpdate' { Set-DobbexFeatureToggle -Feature WindowsUpdate -Enable (-not $Enabled) }
+        'DisableXboxSvc'   { Set-DobbexFeatureToggle -Feature Xbox          -Enable (-not $Enabled) }
+        'DisablePrint'     { Set-DobbexFeatureToggle -Feature Print         -Enable (-not $Enabled) }
+        'DisableBluetooth' { Set-DobbexFeatureToggle -Feature Bluetooth     -Enable (-not $Enabled) }
+        'DisableRdp'       { Set-DobbexFeatureToggle -Feature RemoteAccess  -Enable (-not $Enabled) }
+        'DisableSearch'    { Set-DobbexFeatureToggle -Feature WindowsSearch -Enable (-not $Enabled) }
+    }
+
+    Save-DobbexBackup
+}
+
+function Invoke-DobbexSelectedTweaks {
+    param([Parameter(Mandatory = $true)][string[]]$SelectedKeys)
+
+    if ($null -eq $Script:SystemProfile) {
+        $Script:SystemProfile = Get-DobbexSystemProfile
+    }
+    if ($null -eq $Script:AiPlan) {
+        $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+    }
+
+    $total = [Math]::Max(1, $SelectedKeys.Count)
+    $done  = 0
+    Start-DobbexBackupSession -Label 'SelectedTweaks' | Out-Null
+    Write-DobbexLog ("Applying {0} selected optimization(s)..." -f $SelectedKeys.Count) 'STEP'
+
+    # Ensure Restore Point runs FIRST if selected
+    $ordered = New-Object System.Collections.Generic.List[string]
+    if ($SelectedKeys -contains 'RestorePoint') { $ordered.Add('RestorePoint') }
+    foreach ($k in $SelectedKeys) {
+        if ($k -ne 'RestorePoint') { $ordered.Add($k) }
+    }
+
+    foreach ($key in $ordered) {
+        $done++
+        $pct = [int][Math]::Min(95, (($done / $total) * 90))
+        Set-DobbexProgress -Percent $pct -Status ("Applying ({0}/{1}): {2}..." -f $done, $total, $key)
+
+        switch ($key) {
+            'RestorePoint'     { New-DobbexRestorePoint -Description 'DOBBEX_HEX_TweaksBackup' | Out-Null }
+            'PowerPlan'        { Invoke-DobbexPowerPlan -Profile $Script:SystemProfile -Ai $Script:AiPlan | Out-Null }
+            'CpuPriority38'    { Set-DobbexWin32Priority -Value 38 }
+            'CpuOptimize'      { Invoke-DobbexCpuOptimize -Profile $Script:SystemProfile -Ai $Script:AiPlan -PriorityValue 38 }
+            'GpuOptimize'      { Invoke-DobbexGpuOptimize -Profile $Script:SystemProfile -Ai $Script:AiPlan }
+            'GpuMsiMode'       { Enable-DobbexGpuMsiMode -Profile $Script:SystemProfile }
+            'RamStorage'       { Invoke-DobbexRamStorageOptimize -Profile $Script:SystemProfile -Ai $Script:AiPlan }
+            'NetworkOptimize'  { Invoke-DobbexNetworkOptimize -Profile $Script:SystemProfile -Ai $Script:AiPlan }
+            'SafeDebloat'      { Invoke-DobbexSafeDebloat | Out-Null }
+            'TelemetryPrivacy' { Invoke-DobbexTelemetryPrivacy }
+            'CleanShadersTemp' { Invoke-DobbexJunkCleaner | Out-Null }
+            'CleanWuCache'     { Invoke-DobbexJunkCleaner -IncludeWindowsUpdateCache | Out-Null }
+            'InputMouseKbUsb'  { Invoke-DobbexInputLatency -Profile $Script:SystemProfile -Ai $Script:AiPlan }
+            'VisualFpsTrim'    { Invoke-DobbexInputLatency -Profile $Script:SystemProfile -Ai $Script:AiPlan -IncludeVisuals }
+            'BoostTop15Games'  { Set-DobbexGamePriorities }
+            'ServicesSafe'     { Invoke-DobbexServicesSafePreset -Profile $Script:SystemProfile }
+            'ServicesComp'     { Invoke-DobbexServicesCompetitivePreset -Profile $Script:SystemProfile }
+            'HostsShield'      { Add-DobbexTelemetryHosts | Out-Null }
+            'NvidiaPState'     { Invoke-DobbexGpuOptimize -Profile $Script:SystemProfile -Ai $Script:AiPlan -CompetitiveNvidiaPState }
+            'LiveRamPurge'     { Invoke-DobbexLiveRamClean | Out-Null }
+            'GameModeDvr'      { Set-DobbexGameDvrAndMode -Optimize $true }
+            'MpoFix'           { Set-DobbexMpo -DisableMpo $true }
+            'IdleMaintOff'     {
+                Set-DobbexScheduledTaskState -TaskPath '\Microsoft\Windows\TaskScheduler\' -TaskName 'Idle Maintenance' -Disable $true | Out-Null
+                Set-DobbexScheduledTaskState -TaskPath '\Microsoft\Windows\TaskScheduler\' -TaskName 'Maintenance Configurator' -Disable $true | Out-Null
+                Write-DobbexLog 'Idle Maintenance scheduled tasks disabled.' 'OK'
+            }
+            'MenuDelayZero'    {
+                Set-DobbexRegistry -Path 'HKCU:\Control Panel\Desktop' -Name 'MenuShowDelay' -Value '0' -Type String | Out-Null
+                Set-DobbexRegistry -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseHoverTime' -Value '10' -Type String | Out-Null
+                Write-DobbexLog 'Menu show delay and mouse hover latency minimized.' 'OK'
+            }
+        }
+    }
+
+    Save-DobbexBackup
+    $Script:SystemProfile = Get-DobbexSystemProfile
+    $Script:AiPlan        = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+    $Script:ToggleStates  = Get-DobbexLiveToggleStates
+    Set-DobbexProgress -Percent 100 -Status ("Applied {0} tweak(s). Health Score: {1}/100" -f $ordered.Count, $Script:AiPlan.HealthScore)
+    Write-DobbexLog ("Selected tweaks complete! New Gaming Health Score: {0}/100. Backup saved." -f $Script:AiPlan.HealthScore) 'OK'
+}
+
+function Get-DobbexBackupsList {
+    if (-not (Test-Path -LiteralPath $Script:BackupDir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Script:BackupDir -Filter 'backup_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+}
+
+# ==============================================================================
+# SECTION 6: MATTE GRAPHITE HUMAN-CRAFTED WPF DESKTOP UI (ZERO-LAG ENGINE)
 # ==============================================================================
 
 function Start-DobbexWpfGui {
-    # Verify STA apartment state & WPF assemblies before building GUI
     if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
         Write-DobbexLog 'PowerShell thread is not STA; switching cleanly to Console TUI.' 'WARN'
         return $false
@@ -2705,153 +2901,115 @@ function Start-DobbexWpfGui {
     [string]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="DOBBEX HEX - Windows 10 Ultimate Gaming Optimizer"
-        Width="1140" Height="740"
+        Title="DOBBEX HEX - Windows 10 Utility"
+        Width="1160" Height="730"
+        MinWidth="960" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        ResizeMode="CanMinimize"
-        FontFamily="Segoe UI">
+        Background="#111316"
+        FontFamily="Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
 
     <Window.Resources>
-        <SolidColorBrush x:Key="BgDark" Color="#0B0E14"/>
-        <SolidColorBrush x:Key="BgPanel" Color="#0F141F"/>
-        <SolidColorBrush x:Key="BgCard" Color="#141B29"/>
-        <SolidColorBrush x:Key="BgCardHover" Color="#1C263B"/>
-        <SolidColorBrush x:Key="BorderSubtle" Color="#243047"/>
-        <SolidColorBrush x:Key="NeonCyan" Color="#00F0FF"/>
-        <SolidColorBrush x:Key="NeonPurple" Color="#9D4EDD"/>
-        <SolidColorBrush x:Key="NeonGreen" Color="#00FF9D"/>
-        <SolidColorBrush x:Key="NeonAmber" Color="#FFB020"/>
-        <SolidColorBrush x:Key="NeonRed" Color="#FF3B5C"/>
-        <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9"/>
-        <SolidColorBrush x:Key="TextSecondary" Color="#94A3B8"/>
-        <SolidColorBrush x:Key="TextMuted" Color="#64748B"/>
+        <!-- Matte Graphite Neutral Palette -->
+        <SolidColorBrush x:Key="BgChrome" Color="#111316"/>
+        <SolidColorBrush x:Key="BgCanvas" Color="#181B20"/>
+        <SolidColorBrush x:Key="BgSurface" Color="#1E2228"/>
+        <SolidColorBrush x:Key="BgInput" Color="#14171B"/>
+        <SolidColorBrush x:Key="BgHover" Color="#262B33"/>
+        <SolidColorBrush x:Key="BorderHairline" Color="#2C323B"/>
+        <SolidColorBrush x:Key="BorderFocus" Color="#3B82F6"/>
+        <SolidColorBrush x:Key="AccentBlue" Color="#3B82F6"/>
+        <SolidColorBrush x:Key="AccentBlueHover" Color="#5090F8"/>
+        <SolidColorBrush x:Key="ToggleOnBrush" Color="#38BDF8"/>
+        <SolidColorBrush x:Key="StatusGreen" Color="#34D399"/>
+        <SolidColorBrush x:Key="StatusAmber" Color="#F59E0B"/>
+        <SolidColorBrush x:Key="StatusRed" Color="#EF4444"/>
+        <SolidColorBrush x:Key="TxtPrimary" Color="#F3F4F6"/>
+        <SolidColorBrush x:Key="TxtSecondary" Color="#9CA3AF"/>
+        <SolidColorBrush x:Key="TxtMuted" Color="#6B7280"/>
 
-        <LinearGradientBrush x:Key="CyanPurpleGrad" StartPoint="0,0" EndPoint="1,0">
-            <GradientStop Color="#00F0FF" Offset="0"/>
-            <GradientStop Color="#8A2BE2" Offset="1"/>
-        </LinearGradientBrush>
-
-        <Style x:Key="NavButtonStyle" TargetType="Button">
+        <!-- Custom Dark Minimal Scrollbar -->
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="MinWidth" Value="8"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#94A3B8"/>
-            <Setter Property="BorderThickness" Value="3,0,0,0"/>
-            <Setter Property="BorderBrush" Value="Transparent"/>
-            <Setter Property="Height" Value="42"/>
-            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-            <Setter Property="Padding" Value="16,0,12,0"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="0,8,8,0" Margin="0,2,10,2" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Left"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#172033"/>
-                                <Setter Property="Foreground" Value="#F1F5F9"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
+                    <ControlTemplate TargetType="{x:Type ScrollBar}">
+                        <Grid Background="Transparent" Margin="1,2">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="{x:Type Thumb}">
+                                                <Border x:Name="ThumbBd" Background="#323842" CornerRadius="4"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background" Value="#4B5563"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Height" Value="8"/>
+                    <Setter Property="MinHeight" Value="8"/>
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
 
-        <Style x:Key="PrimaryBtn" TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource CyanPurpleGrad}"/>
-            <Setter Property="Foreground" Value="#070A10"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="FontWeight" Value="Bold"/>
-            <Setter Property="Padding" Value="18,10"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="ActionBtn" TargetType="Button">
-            <Setter Property="Background" Value="#182235"/>
-            <Setter Property="Foreground" Value="#E2E8F0"/>
-            <Setter Property="BorderBrush" Value="#2D3E5E"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="14,9"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="7" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#22314D"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#00F0FF"/>
-                                <Setter Property="Foreground" Value="#00F0FF"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="SafeBtn" TargetType="Button" BasedOn="{StaticResource ActionBtn}">
-            <Setter Property="Background" Value="#0F2922"/>
-            <Setter Property="BorderBrush" Value="#00C47B"/>
-            <Setter Property="Foreground" Value="#00FF9D"/>
-        </Style>
-
-        <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource ActionBtn}">
-            <Setter Property="Background" Value="#2B141D"/>
-            <Setter Property="BorderBrush" Value="#B91C4A"/>
-            <Setter Property="Foreground" Value="#FF6B86"/>
-        </Style>
-
+        <!-- Window Chrome Buttons -->
         <Style x:Key="ChromeBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#94A3B8"/>
-            <Setter Property="Width" Value="34"/>
-            <Setter Property="Height" Value="28"/>
-            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Foreground" Value="#9CA3AF"/>
+            <Setter Property="Width" Value="42"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#243047"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#252A32"/>
+                                <Setter Property="Foreground" Value="#F3F4F6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ChromeCloseBtn" TargetType="Button" BasedOn="{StaticResource ChromeBtn}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#D92D20"/>
                                 <Setter Property="Foreground" Value="#FFFFFF"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -2860,496 +3018,938 @@ function Start-DobbexWpfGui {
             </Setter>
         </Style>
 
-        <Style x:Key="CardBorder" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource BgCard}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="10"/>
-            <Setter Property="Padding" Value="16"/>
+        <!-- Left Navigation Rail Button -->
+        <Style x:Key="NavRailBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#9CA3AF"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="3,0,0,0"/>
+            <Setter Property="Height" Value="42"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6" Margin="6,2,6,2" Padding="11,0,10,0">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#21252C"/>
+                                <Setter Property="Foreground" Value="#F3F4F6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
-        <Style TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#CBD5E1"/>
-            <Setter Property="FontSize" Value="12"/>
+        <!-- Primary Steel-Blue Button -->
+        <Style x:Key="PrimaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource AccentBlue}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="16,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#5090F8"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2563EB"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Subtle Matte Graphite Secondary Button -->
+        <Style x:Key="GraphiteBtn" TargetType="Button">
+            <Setter Property="Background" Value="#252A32"/>
+            <Setter Property="Foreground" Value="#E5E7EB"/>
+            <Setter Property="BorderBrush" Value="#343B46"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2E343F"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4B5563"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1E2228"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Subtle Danger Button -->
+        <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource GraphiteBtn}">
+            <Setter Property="Background" Value="#2A1C1E"/>
+            <Setter Property="BorderBrush" Value="#5C2B31"/>
+            <Setter Property="Foreground" Value="#FCA5A5"/>
+        </Style>
+
+        <!-- Custom Rounded Checkbox (Clean Human-Made Style) -->
+        <Style x:Key="HexCheckBox" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#E5E7EB"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="RowBd" Background="Transparent" CornerRadius="5" Padding="6,6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="Box" Grid.Column="0" Width="17" Height="17" CornerRadius="4"
+                                        Background="#14171B" BorderBrush="#4B5563" BorderThickness="1.3"
+                                        VerticalAlignment="Center" Margin="0,0,10,0">
+                                    <Path x:Name="CheckMark" Data="M 3,8.5 L 6.5,12 L 13,4.5"
+                                          Stroke="#FFFFFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Visibility="Collapsed"/>
+                                </Border>
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBd" Property="Background" Value="#242932"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#9CA3AF"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="#3B82F6"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#3B82F6"/>
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Custom Pill Toggle Switch (Modern Dark Native Style) -->
+        <Style x:Key="HexToggleSwitch" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#E5E7EB"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="RowBd" Background="Transparent" CornerRadius="5" Padding="6,6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="Track" Grid.Column="0" Width="38" Height="20" CornerRadius="10"
+                                        Background="#14171B" BorderBrush="#4B5563" BorderThickness="1.2"
+                                        VerticalAlignment="Center" Margin="0,0,11,0">
+                                    <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#9CA3AF"
+                                             HorizontalAlignment="Left" Margin="3,0,3,0"/>
+                                </Border>
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBd" Property="Background" Value="#242932"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#6B7280"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#38BDF8"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#38BDF8"/>
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Knob" Property="Fill" Value="#0F172A"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Selectable Game Booster Card Tile -->
+        <Style x:Key="GameTile" TargetType="ToggleButton">
+            <Setter Property="Background" Value="#1E2228"/>
+            <Setter Property="BorderBrush" Value="#2C323B"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="12,10">
+                            <Grid>
+                                <ContentPresenter/>
+                                <Ellipse x:Name="SelDot" Width="8" Height="8" Fill="#3B82F6"
+                                         HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#252B34"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#434C5B"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1B283A"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6"/>
+                                <Setter TargetName="SelDot" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Clickable DNS / Tool Card -->
+        <Style x:Key="InteractiveCardBtn" TargetType="Button">
+            <Setter Property="Background" Value="#1E2228"/>
+            <Setter Property="BorderBrush" Value="#2C323B"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="14,12">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#252B34"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1A1E24"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Surface Card -->
+        <Style x:Key="SurfaceCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource BgSurface}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource BorderHairline}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="14"/>
+        </Style>
+
+        <!-- Matte Dark Search / Input Box -->
+        <Style x:Key="DarkInputBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#14171B"/>
+            <Setter Property="Foreground" Value="#F3F4F6"/>
+            <Setter Property="CaretBrush" Value="#3B82F6"/>
+            <Setter Property="BorderBrush" Value="#2E343E"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="10,7"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="2,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </Window.Resources>
 
-    <Border Background="{StaticResource BgDark}" BorderBrush="#26344E" BorderThickness="1.2" CornerRadius="14">
+    <Border x:Name="RootBorder" Background="{StaticResource BgChrome}" BorderBrush="#262B33" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="3"/>
-                <RowDefinition Height="58"/>
+                <RowDefinition Height="40"/>
                 <RowDefinition Height="*"/>
-                <RowDefinition Height="154"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="34"/>
             </Grid.RowDefinitions>
 
-            <!-- Top Neon Accent Strip -->
-            <Border Grid.Row="0" Background="{StaticResource CyanPurpleGrad}" CornerRadius="14,14,0,0"/>
-
-            <!-- Custom Frameless Header Bar -->
-            <Border x:Name="TitleBar" Grid.Row="1" Background="{StaticResource BgPanel}" BorderBrush="#1D273B" BorderThickness="0,0,0,1" Padding="16,0">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-
-                    <!-- Hex Vector Brand Logo -->
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Grid Width="34" Height="34" Margin="0,0,10,0">
-                            <Polygon Points="17,1 32,9 32,25 17,33 2,25 2,9" Stroke="{StaticResource CyanPurpleGrad}" StrokeThickness="2.2" Fill="#121A2B"/>
-                            <TextBlock Text="HX" Foreground="#00F0FF" FontWeight="ExtraBold" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Grid>
-                        <StackPanel VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="DOBBEX HEX" Foreground="#FFFFFF" FontSize="17" FontWeight="ExtraBold"/>
-                                <TextBlock Text="  WIN10 ULTIMATE" Foreground="#00F0FF" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
-                            </StackPanel>
-                            <TextBlock Text="dobbexhex.com  |  AI-Powered Safe Gaming Optimizer v2.0" Foreground="#64748B" FontSize="10.5"/>
-                        </StackPanel>
-                    </StackPanel>
-
-                    <!-- Live Status Badges -->
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,16,0">
-                        <Border Background="#0D2A22" BorderBrush="#00C47B" BorderThickness="1" CornerRadius="12" Padding="10,3" Margin="0,0,8,0">
-                            <TextBlock Text="WI-FI PROTECTED" Foreground="#00FF9D" FontSize="10.5" FontWeight="Bold"/>
-                        </Border>
-                        <Border Background="#1B1330" BorderBrush="#8A2BE2" BorderThickness="1" CornerRadius="12" Padding="10,3" Margin="0,0,8,0">
-                            <TextBlock x:Name="HdrOsBadge" Text="WIN10" Foreground="#D8B4FE" FontSize="10.5" FontWeight="Bold"/>
-                        </Border>
-                        <Border Background="#0E2433" BorderBrush="#00F0FF" BorderThickness="1" CornerRadius="12" Padding="10,3">
-                            <TextBlock x:Name="HdrProfileBadge" Text="SCANNING..." Foreground="#00F0FF" FontSize="10.5" FontWeight="Bold"/>
-                        </Border>
-                    </StackPanel>
-
-                    <!-- Window Controls -->
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="BtnMinimize" Content="_" Style="{StaticResource ChromeBtn}" Margin="0,0,4,0"/>
-                        <Button x:Name="BtnClose" Content="X" Style="{StaticResource ChromeBtn}"/>
-                    </StackPanel>
-                </Grid>
-            </Border>
-
-            <!-- Main Workspace: Sidebar + Pages -->
-            <Grid Grid.Row="2">
+            <!-- TOP NATIVE-STYLE TITLE BAR (40px, Draggable via WindowChrome) -->
+            <Grid Grid.Row="0" Background="{StaticResource BgChrome}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="216"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Brand Emblem & Title -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                    <Grid Width="22" Height="22" Margin="0,0,10,0">
+                        <Polygon Points="11,1 20,6 20,16 11,21 2,16 2,6" Stroke="#9CA3AF" StrokeThickness="1.6" Fill="#1E2228"/>
+                        <Polygon Points="11,6 15,8.5 15,13.5 11,16 7,13.5 7,8.5" Fill="#3B82F6"/>
+                    </Grid>
+                    <TextBlock Text="DOBBEX HEX" Foreground="#F3F4F6" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <TextBlock Text="Win10 Utility" Foreground="#6B7280" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                </StackPanel>
+
+                <!-- Subtle Status Indicators -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <Border Background="#1B2026" BorderBrush="#2A313B" BorderThickness="1" CornerRadius="11" Padding="9,3" Margin="0,0,8,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="6" Height="6" Fill="#34D399" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Wi-Fi Safe" Foreground="#D1D5DB" FontSize="11"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="#1B2026" BorderBrush="#2A313B" BorderThickness="1" CornerRadius="11" Padding="9,3">
+                        <TextBlock x:Name="Hdr_OsText" Text="Scanning PC..." Foreground="#9CA3AF" FontSize="11"/>
+                    </Border>
+                </StackPanel>
+
+                <!-- Native Window Chrome Controls -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                    <Button x:Name="Btn_Minimize" Style="{StaticResource ChromeBtn}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Minimize">
+                        <Path Data="M 0,5 L 10,5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"/>
+                    </Button>
+                    <Button x:Name="Btn_MaxRestore" Style="{StaticResource ChromeBtn}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Maximize / Restore">
+                        <Rectangle Width="9" Height="9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"/>
+                    </Button>
+                    <Button x:Name="Btn_Close" Style="{StaticResource ChromeCloseBtn}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Close">
+                        <Path Data="M 0,0 L 9,9 M 9,0 L 0,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- MAIN SHELL: COLLAPSIBLE ICON RAIL + CONTENT CANVAS -->
+            <Grid Grid.Row="1" Background="{StaticResource BgCanvas}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="RailColumn" Width="58"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left Navigation Sidebar -->
-                <Border Grid.Column="0" Background="{StaticResource BgPanel}" BorderBrush="#1D273B" BorderThickness="0,0,1,0" Padding="0,12,0,12">
+                <!-- Left Collapsible Icon Rail -->
+                <Border Grid.Column="0" Background="{StaticResource BgChrome}" BorderBrush="#232830" BorderThickness="0,1,1,0">
                     <Grid>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Row="0">
-                            <TextBlock Text="CONTROL MODULES" Foreground="#475569" FontSize="10" FontWeight="Bold" Margin="18,0,0,8"/>
-                            <Button x:Name="Nav_Dashboard" Content="AI Dashboard" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Cpu" Content="CPU &amp; Power" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Gpu" Content="GPU &amp; FPS" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Ram" Content="RAM &amp; Storage" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Net" Content="Network &amp; Ping" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Debloat" Content="Debloat &amp; Input" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Services" Content="Services Manager" Style="{StaticResource NavButtonStyle}"/>
-                            <Button x:Name="Nav_Repair" Content="Repair &amp; Backup" Style="{StaticResource NavButtonStyle}"/>
+                        <!-- Hamburger Toggle -->
+                        <Button x:Name="Btn_ToggleRail" Grid.Row="0" Style="{StaticResource NavRailBtn}" Margin="0,6,0,6" ToolTip="Expand / Collapse Menu">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 1,3 L 15,3 M 1,8 L 15,8 M 1,13 L 15,13" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" Width="16" Height="16" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="RailLbl_Menu" Text="Menu" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Primary Navigation Icons -->
+                        <StackPanel Grid.Row="1">
+                            <Button x:Name="Nav_Overview" Style="{StaticResource NavRailBtn}" ToolTip="Overview &amp; Smart Auto-Tuner">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 8,1 L 15,7 L 15,15 L 10,15 L 10,10 L 6,10 L 6,15 L 1,15 L 1,7 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RailLbl_Overview" Text="Overview" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="Nav_Tweaks" Style="{StaticResource NavRailBtn}" ToolTip="Tweaks &amp; Live Toggles">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 2,4 L 14,4 M 2,8 L 14,8 M 2,12 L 14,12 M 6,2 L 6,6 M 11,6 L 11,10 M 5,10 L 5,14" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RailLbl_Tweaks" Text="Tweaks" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="Nav_Games" Style="{StaticResource NavRailBtn}" ToolTip="Game Priority Booster">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 9,1 L 3,9 L 8,9 L 7,15 L 13,7 L 8,7 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RailLbl_Games" Text="Game Booster" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="Nav_Network" Style="{StaticResource NavRailBtn}" ToolTip="Network &amp; DNS Lab">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 8,1 A 7,7 0 1 1 7.99,1 Z M 1,8 L 15,8 M 8,1 C 5,4 5,12 8,15 M 8,1 C 11,4 11,12 8,15" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RailLbl_Network" Text="Network" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="Nav_Tools" Style="{StaticResource NavRailBtn}" ToolTip="Cleaner, RAM &amp; Diagnostics">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 2,3 L 14,3 L 14,13 L 2,13 Z M 5,7 L 11,7 M 5,10 L 9,10" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RailLbl_Tools" Text="Cleaner &amp; Tools" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="Nav_Backup" Style="{StaticResource NavRailBtn}" ToolTip="Backup &amp; Restore Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 8,1 L 14,4 L 14,9 C 14,12.5 11,14.5 8,15.5 C 5,14.5 2,12.5 2,9 L 2,4 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RailLbl_Backup" Text="Backup &amp; Undo" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
 
-                        <StackPanel Grid.Row="1" Margin="12,8,12,0">
-                            <Button x:Name="SideBtn_Rescan" Content="Re-Scan Hardware" Style="{StaticResource ActionBtn}" Margin="0,0,0,6"/>
-                            <Button x:Name="SideBtn_Restore" Content="Undo Last Backup" Style="{StaticResource DangerBtn}"/>
-                        </StackPanel>
+                        <!-- Bottom Quick Rescan -->
+                        <Button x:Name="Btn_RailRescan" Grid.Row="2" Style="{StaticResource NavRailBtn}" Margin="0,0,0,8" ToolTip="Re-Scan PC Hardware">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 13,8 A 5,5 0 1 1 11.5,4.5 M 12,1.5 L 12,5 L 8.5,5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" Fill="Transparent" Width="16" Height="16" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="RailLbl_Rescan" Text="Re-Scan PC" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Button>
                     </Grid>
                 </Border>
 
-                <!-- Right Content Views -->
-                <Grid Grid.Column="1" Margin="16,12,16,8">
+                <!-- RIGHT CONTENT WORKSPACE -->
+                <Border Grid.Column="1" Background="{StaticResource BgCanvas}" BorderBrush="#232830" BorderThickness="0,1,0,0" Padding="18,14,18,12">
+                    <Grid>
 
-                    <!-- PAGE 1: AI DASHBOARD -->
-                    <ScrollViewer x:Name="Page_Dashboard" VerticalScrollBarVisibility="Auto" Visibility="Visible">
-                        <StackPanel Margin="0,0,6,8">
-                            <!-- Hero AI Banner -->
-                            <Border Style="{StaticResource CardBorder}" BorderBrush="#00F0FF" Margin="0,0,0,12">
-                                <Grid>
+                        <!-- ================================================= -->
+                        <!-- PAGE 1: OVERVIEW & SMART PC AUTO-TUNER            -->
+                        <!-- ================================================= -->
+                        <Grid x:Name="Page_Overview" Visibility="Visible">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,6,6">
+                                    <!-- Top Quiet Header Row -->
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="System Overview" Foreground="#F3F4F6" FontSize="19" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="Ov_SubLine" Text="Scanning hardware architecture, storage, GPU, and Windows 10 bottlenecks..." Foreground="#9CA3AF" FontSize="12.5" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="Btn_OvAutoSelect" Content="Auto-Select for My PC" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,0"/>
+                                            <Button x:Name="Btn_OvQuickOptimize" Content="1-Click Smart Optimize" Style="{StaticResource PrimaryBtn}"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- 4 Matte Hardware Spec Cards -->
+                                    <UniformGrid Columns="4" Margin="-5,0,-5,12">
+                                        <Border Style="{StaticResource SurfaceCard}" Margin="5">
+                                            <StackPanel>
+                                                <TextBlock Text="PROCESSOR" Foreground="#6B7280" FontSize="10.5" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="Card_CpuName" Text="Scanning..." Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,3"/>
+                                                <TextBlock x:Name="Card_CpuMeta" Text="..." Foreground="#9CA3AF" FontSize="11.5" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource SurfaceCard}" Margin="5">
+                                            <StackPanel>
+                                                <TextBlock Text="GRAPHICS" Foreground="#6B7280" FontSize="10.5" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="Card_GpuName" Text="Scanning..." Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,3"/>
+                                                <TextBlock x:Name="Card_GpuMeta" Text="..." Foreground="#9CA3AF" FontSize="11.5" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource SurfaceCard}" Margin="5">
+                                            <StackPanel>
+                                                <TextBlock Text="MEMORY &amp; DRIVE" Foreground="#6B7280" FontSize="10.5" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="Card_RamName" Text="Scanning..." Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,3"/>
+                                                <TextBlock x:Name="Card_DiskMeta" Text="..." Foreground="#9CA3AF" FontSize="11.5" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource SurfaceCard}" Margin="5">
+                                            <StackPanel>
+                                                <TextBlock Text="NETWORK &amp; POWER" Foreground="#6B7280" FontSize="10.5" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="Card_NetName" Text="Scanning..." Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,3"/>
+                                                <TextBlock x:Name="Card_OsMeta" Text="..." Foreground="#9CA3AF" FontSize="11.5" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <!-- Smart Profile & Health Bar Card -->
+                                    <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,12">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <Grid Grid.Row="0" Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="Detected Profile:" Foreground="#9CA3AF" FontSize="12.5" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="Ov_ProfileTitle" Text="Analyzing..." Foreground="#F3F4F6" FontSize="13.5" FontWeight="SemiBold" Margin="8,0,10,0" VerticalAlignment="Center"/>
+                                                    <Border Background="#252A32" BorderBrush="#374151" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                                                        <TextBlock x:Name="Ov_ProfileBadge" Text="..." Foreground="#38BDF8" FontSize="10.5" FontWeight="SemiBold"/>
+                                                    </Border>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="Gaming Score:" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBlock x:Name="Ov_ScoreText" Text="-- / 100" Foreground="#34D399" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <ProgressBar x:Name="Ov_ScoreBar" Grid.Row="1" Height="6" Minimum="0" Maximum="100" Value="0"
+                                                         Background="#14171B" Foreground="#3B82F6" BorderThickness="0" Margin="0,0,0,12"/>
+
+                                            <TextBox x:Name="Ov_ReportBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                                     Background="#14171B" Foreground="#D1D5DB" BorderBrush="#282E37" BorderThickness="1"
+                                                     FontFamily="Consolas" FontSize="11.5" Padding="10" Height="160"
+                                                     VerticalScrollBarVisibility="Auto"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Quick Action Utility Strip -->
+                                    <TextBlock Text="Quick Utilities" Foreground="#9CA3AF" FontSize="12" FontWeight="SemiBold" Margin="0,2,0,8"/>
+                                    <UniformGrid Columns="4" Margin="-5,0,-5,0">
+                                        <Button x:Name="Btn_QuickRamPurge" Style="{StaticResource InteractiveCardBtn}">
+                                            <StackPanel>
+                                                <TextBlock Text="Free Standby RAM" Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Trim background memory now" Foreground="#9CA3AF" FontSize="11.5" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_QuickCleanCache" Style="{StaticResource InteractiveCardBtn}">
+                                            <StackPanel>
+                                                <TextBlock Text="Clean Junk &amp; Shaders" Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Temp, DXCache, NVIDIA/AMD" Foreground="#9CA3AF" FontSize="11.5" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_QuickDnsBench" Style="{StaticResource InteractiveCardBtn}">
+                                            <StackPanel>
+                                                <TextBlock Text="Benchmark Gaming DNS" Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Find lowest ping DNS server" Foreground="#9CA3AF" FontSize="11.5" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="Btn_QuickRestorePt" Style="{StaticResource InteractiveCardBtn}">
+                                            <StackPanel>
+                                                <TextBlock Text="Create Restore Point" Foreground="#F3F4F6" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Safe Windows rollback point" Foreground="#9CA3AF" FontSize="11.5" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </UniformGrid>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+
+                        <!-- ================================================= -->
+                        <!-- PAGE 2: 3-COLUMN TWEAKS & LIVE SYSTEM TOGGLES     -->
+                        <!-- ================================================= -->
+                        <Grid x:Name="Page_Tweaks" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Search & Status Bar -->
+                            <Grid Grid.Row="0" Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="260"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Background="#14171B" BorderBrush="#2A303A" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="0,0,10,0">
+                                    <TextBlock x:Name="Twk_StatusSummary" Text="Loaded 24 gaming tweaks and 15 live system switches. Wi-Fi, Defender &amp; Anti-Cheat protected." Foreground="#9CA3AF" FontSize="12"/>
+                                </Border>
+                                <TextBox x:Name="Txt_TweakSearch" Grid.Column="1" Style="{StaticResource DarkInputBox}" Text="Filter tweaks..."/>
+                            </Grid>
+
+                            <!-- 3-Column Balanced Action Buttons -->
+                            <UniformGrid Grid.Row="1" Columns="3" Margin="-4,0,-4,12">
+                                <Button x:Name="Btn_ApplySelectedTweaks" Content="Apply Selected Tweaks (0)" Style="{StaticResource PrimaryBtn}" Margin="4,0"/>
+                                <Button x:Name="Btn_SmartSelectTweaks" Content="Smart Auto-Select (Recommended)" Style="{StaticResource GraphiteBtn}" Margin="4,0"/>
+                                <Grid Margin="4,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
+                                    <Button x:Name="Btn_ClearTweaks" Grid.Column="0" Content="Deselect All" Style="{StaticResource GraphiteBtn}"/>
+                                    <Button x:Name="Btn_UndoTweaks" Grid.Column="2" Content="Restore Backup" Style="{StaticResource DangerBtn}"/>
+                                </Grid>
+                            </UniformGrid>
 
-                                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                        <TextBlock Text="DOBBEX HEX AI HARDWARE ENGINE" Foreground="#00F0FF" FontSize="11" FontWeight="Bold"/>
-                                        <TextBlock x:Name="Dash_AiTitle" Text="Analyzing System..." Foreground="#FFFFFF" FontSize="19" FontWeight="ExtraBold" Margin="0,3,0,4"/>
-                                        <TextBlock x:Name="Dash_AiSubtitle" Text="Inspecting CPU generation, GPU architecture, RAM tier, storage type, and network..." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap"/>
+                            <!-- 3-Column Scrollable Tweak Grid -->
+                            <Border Grid.Row="2" Style="{StaticResource SurfaceCard}" Padding="14,12">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <Grid Margin="0,0,6,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="16"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="16"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
 
-                                        <Grid Margin="0,12,0,0">
+                                        <!-- COLUMN 1: CORE PERFORMANCE -->
+                                        <StackPanel x:Name="Col_CoreTweaks" Grid.Column="0">
+                                            <TextBlock Text="Core Performance" Foreground="#F3F4F6" FontSize="13.5" FontWeight="SemiBold" Margin="6,0,0,8"/>
+                                            <CheckBox x:Name="Chk_RestorePoint" Style="{StaticResource HexCheckBox}" Tag="RestorePoint" Content="Create Restore Point First" ToolTip="Creates a Windows System Restore Point before applying selected optimizations."/>
+                                            <CheckBox x:Name="Chk_PowerPlan" Style="{StaticResource HexCheckBox}" Tag="PowerPlan" Content="DOBBEX Ultimate Power Plan" ToolTip="Creates a hardware-adaptive power plan (Desktop Max FPS or Laptop Thermal-Smart AC/DC)."/>
+                                            <CheckBox x:Name="Chk_CpuOptimize" Style="{StaticResource HexCheckBox}" Tag="CpuOptimize" Content="CPU &amp; Kernel Timer Optimization" ToolTip="Tailored for all Intel Core i3/i5/i7/i9/Ultra and AMD Ryzen/X3D generations."/>
+                                            <CheckBox x:Name="Chk_CpuPriority38" Style="{StaticResource HexCheckBox}" Tag="CpuPriority38" Content="Win32PrioritySeparation (38)" ToolTip="Sets foreground scheduler quantum to 0x26 for lowest gaming input latency."/>
+                                            <CheckBox x:Name="Chk_GpuOptimize" Style="{StaticResource HexCheckBox}" Tag="GpuOptimize" Content="GPU &amp; DirectX Pipeline Tuning" ToolTip="Auto-matches NVIDIA, AMD (ULPS off), or Intel iGPU exact class paths."/>
+                                            <CheckBox x:Name="Chk_GpuMsiMode" Style="{StaticResource HexCheckBox}" Tag="GpuMsiMode" Content="PCIe GPU MSI Interrupt Mode" ToolTip="Enables Message Signaled Interrupts (High priority) to cut DPC latency."/>
+                                            <CheckBox x:Name="Chk_GameModeDvr" Style="{StaticResource HexCheckBox}" Tag="GameModeDvr" Content="Game Mode ON + Game DVR OFF" ToolTip="Disables background Xbox capture lag while enabling Windows 10 Game Mode."/>
+                                            <CheckBox x:Name="Chk_RamStorage" Style="{StaticResource HexCheckBox}" Tag="RamStorage" Content="RAM &amp; Storage Tier Calibration" ToolTip="Calibrates SvcHost, Memory Compression (keeps ON for &lt;=8GB), NTFS &amp; SSD SysMain."/>
+                                            <CheckBox x:Name="Chk_NetworkOptimize" Style="{StaticResource HexCheckBox}" Tag="NetworkOptimize" Content="Low-Ping Network &amp; Nagle Fix" ToolTip="Disables Nagle &amp; NIC power sleep while keeping Wi-Fi 100% protected."/>
+                                            <CheckBox x:Name="Chk_SafeDebloat" Style="{StaticResource HexCheckBox}" Tag="SafeDebloat" Content="Safe Bloatware Removal" ToolTip="Removes Candy Crush, Bing, Tips, Cortana, etc. Keeps Store, Xbox, Audio &amp; GPU panels."/>
+                                            <CheckBox x:Name="Chk_TelemetryPrivacy" Style="{StaticResource HexCheckBox}" Tag="TelemetryPrivacy" Content="Disable Telemetry, Ads &amp; Edge BG" ToolTip="Disables diagnostics, Start ads, Edge Startup Boost, and telemetry tasks."/>
+                                            <CheckBox x:Name="Chk_CleanShadersTemp" Style="{StaticResource HexCheckBox}" Tag="CleanShadersTemp" Content="Clean Temp &amp; GPU Shader Cache" ToolTip="Clears Temp folders, Crash Dumps, DirectX, NVIDIA, AMD, and Intel shader caches."/>
+                                        </StackPanel>
+
+                                        <!-- COLUMN 2: COMPETITIVE & INPUT -->
+                                        <StackPanel x:Name="Col_AdvTweaks" Grid.Column="2">
+                                            <TextBlock Text="Competitive &amp; Input" Foreground="#F3F4F6" FontSize="13.5" FontWeight="SemiBold" Margin="6,0,0,8"/>
+                                            <CheckBox x:Name="Chk_InputMouseKbUsb" Style="{StaticResource HexCheckBox}" Tag="InputMouseKbUsb" Content="Raw 1:1 Mouse, Keyboard &amp; USB" ToolTip="Zero mouse acceleration, linear curve, fastest keyboard repeat, USB Selective Suspend OFF, MMCSS High."/>
+                                            <CheckBox x:Name="Chk_VisualFpsTrim" Style="{StaticResource HexCheckBox}" Tag="VisualFpsTrim" Content="Visual Effects FPS Trim" ToolTip="Disables heavy animations and transparency while keeping crisp fonts and thumbnails."/>
+                                            <CheckBox x:Name="Chk_MpoFix" Style="{StaticResource HexCheckBox}" Tag="MpoFix" Content="Multi-Plane Overlay (MPO) Fix" ToolTip="Fixes DX11/DX12/browser micro-stutters and black screens on NVIDIA/AMD GPUs."/>
+                                            <CheckBox x:Name="Chk_BoostTop15Games" Style="{StaticResource HexCheckBox}" Tag="BoostTop15Games" Content="Boost Top 15 Competitive Games" ToolTip="Sets safe HIGH CPU &amp; I/O priority for Valorant, CS2, Fortnite, Apex, GTA V, FiveM, etc."/>
+                                            <CheckBox x:Name="Chk_ServicesSafe" Style="{StaticResource HexCheckBox}" Tag="ServicesSafe" Content="Safe Gaming Services Preset" ToolTip="Disables verified junk/telemetry services only. Wi-Fi, Store, Defender &amp; Anti-Cheat intact."/>
+                                            <CheckBox x:Name="Chk_ServicesComp" Style="{StaticResource HexCheckBox}" Tag="ServicesComp" Content="Competitive Services Preset" ToolTip="Disables extra background services (Search, Sensors, Wallet) while still protecting Wi-Fi &amp; Anti-Cheat."/>
+                                            <CheckBox x:Name="Chk_HostsShield" Style="{StaticResource HexCheckBox}" Tag="HostsShield" Content="Reversible Telemetry Hosts Block" ToolTip="Blocks telemetry-only domains in hosts file (excludes Xbox/Store/Login; 1-click removable)."/>
+                                            <CheckBox x:Name="Chk_NvidiaPState" Style="{StaticResource HexCheckBox}" Tag="NvidiaPState" Content="NVIDIA P-State Lock (Desktop)" ToolTip="Locks NVIDIA clocks on desktops to eliminate clock ramp stutter (skipped on laptops)."/>
+                                            <CheckBox x:Name="Chk_LiveRamPurge" Style="{StaticResource HexCheckBox}" Tag="LiveRamPurge" Content="Live Standby RAM Purge" ToolTip="Trims idle working sets immediately to free RAM for games."/>
+                                            <CheckBox x:Name="Chk_CleanWuCache" Style="{StaticResource HexCheckBox}" Tag="CleanWuCache" Content="Deep Clean (+ Update Cache)" ToolTip="Also clears C:\Windows\SoftwareDistribution\Download cache."/>
+                                            <CheckBox x:Name="Chk_IdleMaintOff" Style="{StaticResource HexCheckBox}" Tag="IdleMaintOff" Content="Disable Idle Maintenance Tasks" ToolTip="Stops Windows background maintenance from spiking CPU mid-match."/>
+                                            <CheckBox x:Name="Chk_MenuDelayZero" Style="{StaticResource HexCheckBox}" Tag="MenuDelayZero" Content="Instant Menu &amp; Hover Response" ToolTip="Sets MenuShowDelay to 0ms and MouseHoverTime to 10ms for snappier UI."/>
+                                        </StackPanel>
+
+                                        <!-- COLUMN 3: LIVE SYSTEM TOGGLES -->
+                                        <StackPanel x:Name="Col_LiveToggles" Grid.Column="4">
+                                            <TextBlock Text="Live Toggles" Foreground="#F3F4F6" FontSize="13.5" FontWeight="SemiBold" Margin="6,0,0,8"/>
+                                            <CheckBox x:Name="Tog_GameMode" Style="{StaticResource HexToggleSwitch}" Tag="GameMode" Content="Windows Game Mode"/>
+                                            <CheckBox x:Name="Tog_DisableGameDvr" Style="{StaticResource HexToggleSwitch}" Tag="DisableGameDvr" Content="Disable Xbox Game DVR"/>
+                                            <CheckBox x:Name="Tog_Hags" Style="{StaticResource HexToggleSwitch}" Tag="Hags" Content="Hardware GPU Scheduling (HAGS)"/>
+                                            <CheckBox x:Name="Tog_DisableMpo" Style="{StaticResource HexToggleSwitch}" Tag="DisableMpo" Content="Disable MPO (Stutter Fix)"/>
+                                            <CheckBox x:Name="Tog_DarkTheme" Style="{StaticResource HexToggleSwitch}" Tag="DarkTheme" Content="Dark Theme for Windows"/>
+                                            <CheckBox x:Name="Tog_ShowFileExt" Style="{StaticResource HexToggleSwitch}" Tag="ShowFileExt" Content="File Explorer File Extensions"/>
+                                            <CheckBox x:Name="Tog_DisableTransparency" Style="{StaticResource HexToggleSwitch}" Tag="DisableTransparency" Content="Disable Transparency Effects"/>
+                                            <CheckBox x:Name="Tog_DisableBgApps" Style="{StaticResource HexToggleSwitch}" Tag="DisableBgApps" Content="Disable Background UWP Apps"/>
+                                            <CheckBox x:Name="Tog_DisablePowerThrottle" Style="{StaticResource HexToggleSwitch}" Tag="DisablePowerThrottle" Content="Disable Power Throttling"/>
+                                            <CheckBox x:Name="Tog_DisableWinUpdate" Style="{StaticResource HexToggleSwitch}" Tag="DisableWinUpdate" Content="Pause Windows Update"/>
+                                            <CheckBox x:Name="Tog_DisableXboxSvc" Style="{StaticResource HexToggleSwitch}" Tag="DisableXboxSvc" Content="Disable Xbox Services"/>
+                                            <CheckBox x:Name="Tog_DisablePrint" Style="{StaticResource HexToggleSwitch}" Tag="DisablePrint" Content="Disable Print Spooler"/>
+                                            <CheckBox x:Name="Tog_DisableBluetooth" Style="{StaticResource HexToggleSwitch}" Tag="DisableBluetooth" Content="Disable Bluetooth Services"/>
+                                            <CheckBox x:Name="Tog_DisableRdp" Style="{StaticResource HexToggleSwitch}" Tag="DisableRdp" Content="Disable Remote Desktop"/>
+                                            <CheckBox x:Name="Tog_DisableSearch" Style="{StaticResource HexToggleSwitch}" Tag="DisableSearch" Content="Disable Windows Search"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
+
+                        <!-- ================================================= -->
+                        <!-- PAGE 3: GAME PRIORITY BOOSTER (VISUAL CARD GRID)  -->
+                        <!-- ================================================= -->
+                        <Grid x:Name="Page_Games" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Game Priority Booster" Foreground="#F3F4F6" FontSize="19" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Select games to assign safe HIGH CPU &amp; I/O priority via Windows IFEO (never risky Realtime)." Foreground="#9CA3AF" FontSize="12" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="Btn_GamesApply" Content="Boost Selected (0)" Style="{StaticResource PrimaryBtn}" Margin="0,0,6,0"/>
+                                    <Button x:Name="Btn_GamesSelectAll" Content="Select All" Style="{StaticResource GraphiteBtn}" Margin="0,0,6,0"/>
+                                    <Button x:Name="Btn_GamesClear" Content="Clear" Style="{StaticResource GraphiteBtn}" Margin="0,0,6,0"/>
+                                    <Button x:Name="Btn_GamesRevertAll" Content="Revert All" Style="{StaticResource DangerBtn}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBox x:Name="Txt_GameSearch" Grid.Row="1" Style="{StaticResource DarkInputBox}" Text="Search games..." Margin="0,0,0,10"/>
+
+                            <!-- Game Tiles Container (Populated Dynamically for Clean Filtering) -->
+                            <Border Grid.Row="2" Style="{StaticResource SurfaceCard}" Padding="10">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <WrapPanel x:Name="Games_WrapPanel" ItemWidth="250"/>
+                                </ScrollViewer>
+                            </Border>
+
+                            <!-- Custom Executable Quick Add -->
+                            <Grid Grid.Row="3" Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="260"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Custom Game .EXE:" Foreground="#9CA3AF" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <TextBox x:Name="Txt_CustomExe" Grid.Column="1" Style="{StaticResource DarkInputBox}" Text="MyGame.exe" Margin="0,0,8,0"/>
+                                <Button x:Name="Btn_BoostCustomExe" Grid.Column="2" Content="Boost Custom .EXE" Style="{StaticResource GraphiteBtn}"/>
+                            </Grid>
+                        </Grid>
+
+                        <!-- ================================================= -->
+                        <!-- PAGE 4: NETWORK & DNS LAB (WI-FI SAFE)            -->
+                        <!-- ================================================= -->
+                        <Grid x:Name="Page_Network" Visibility="Collapsed">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,6,6">
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Network &amp; Low-Ping Lab" Foreground="#F3F4F6" FontSize="19" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Wi-Fi is permanently protected. Tunes active interfaces, disables Nagle &amp; NIC power sleep without reducing link speed." Foreground="#9CA3AF" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="Btn_NetOptimize" Content="Optimize Network Stack" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0"/>
+                                            <Button x:Name="Btn_NetPingTest" Content="Live Ping Test" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,0"/>
+                                            <Button x:Name="Btn_NetRepair" Content="Repair Wi-Fi &amp; Winsock" Style="{StaticResource GraphiteBtn}"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,12">
+                                        <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="GAMING READINESS SCORE:" Foreground="#CBD5E1" FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                            <ProgressBar x:Name="Dash_ScoreBar" Grid.Column="1" Height="10" Minimum="0" Maximum="100" Value="0" Background="#1E293B" Foreground="#00F0FF" BorderThickness="0" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="Dash_ScoreText" Grid.Column="2" Text="-- / 100" Foreground="#00FF9D" FontSize="13" FontWeight="ExtraBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Gaming DNS Benchmark &amp; 1-Click Switcher" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="Net_BenchSummary" Text="Run Benchmark DNS to measure real-time ping to every provider from your ISP, then click any card to apply." Foreground="#9CA3AF" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button x:Name="Btn_NetDnsBench" Grid.Column="1" Content="Benchmark DNS Latency" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
                                         </Grid>
-                                    </StackPanel>
+                                    </Border>
 
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <Button x:Name="Btn_RunAiOptimize" Content="RUN 1-CLICK AI OPTIMIZE" Style="{StaticResource PrimaryBtn}" Height="46" Width="225"/>
-                                        <CheckBox x:Name="Chk_SkipRestorePoint" Content="Skip Restore Point (Faster)" Margin="2,8,0,0"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-
-                            <!-- 4 Live Hardware Cards -->
-                            <UniformGrid Columns="2" Margin="0,0,0,12">
-                                <Border Style="{StaticResource CardBorder}" Margin="0,0,6,6">
-                                    <StackPanel>
-                                        <TextBlock Text="PROCESSOR (CPU)" Foreground="#00F0FF" FontSize="10.5" FontWeight="Bold"/>
-                                        <TextBlock x:Name="Card_CpuName" Text="Detecting..." Foreground="#FFFFFF" FontSize="13.5" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2"/>
-                                        <TextBlock x:Name="Card_CpuMeta" Text="..." Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource CardBorder}" Margin="6,0,0,6">
-                                    <StackPanel>
-                                        <TextBlock Text="GRAPHICS (GPU)" Foreground="#9D4EDD" FontSize="10.5" FontWeight="Bold"/>
-                                        <TextBlock x:Name="Card_GpuName" Text="Detecting..." Foreground="#FFFFFF" FontSize="13.5" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2"/>
-                                        <TextBlock x:Name="Card_GpuMeta" Text="..." Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource CardBorder}" Margin="0,6,6,0">
-                                    <StackPanel>
-                                        <TextBlock Text="MEMORY &amp; STORAGE" Foreground="#00FF9D" FontSize="10.5" FontWeight="Bold"/>
-                                        <TextBlock x:Name="Card_RamName" Text="Detecting..." Foreground="#FFFFFF" FontSize="13.5" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2"/>
-                                        <TextBlock x:Name="Card_DiskMeta" Text="..." Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource CardBorder}" Margin="6,6,0,0">
-                                    <StackPanel>
-                                        <TextBlock Text="NETWORK &amp; SYSTEM" Foreground="#FFB020" FontSize="10.5" FontWeight="Bold"/>
-                                        <TextBlock x:Name="Card_NetName" Text="Detecting..." Foreground="#FFFFFF" FontSize="13.5" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2"/>
-                                        <TextBlock x:Name="Card_OsMeta" Text="..." Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-                            </UniformGrid>
-
-                            <!-- Explainable AI Plan Report -->
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="AI DIAGNOSIS &amp; TAILORED OPTIMIZATION PLAN" Foreground="#00F0FF" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,8"/>
-                                    <TextBox x:Name="Dash_AiReportBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-                                             Background="#0B0F17" Foreground="#CBD5E1" BorderBrush="#1E293B" BorderThickness="1"
-                                             FontFamily="Consolas" FontSize="11.5" Padding="10" Height="165"
-                                             VerticalScrollBarVisibility="Auto"/>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- PAGE 2: CPU & POWER -->
-                    <ScrollViewer x:Name="Page_Cpu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="CPU, POWER PLAN &amp; GAME PRIORITY ENGINE" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="HARDWARE-AWARE CPU &amp; POWER OPTIMIZER" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="Cpu_DetailBanner" Text="Supports all Intel Core i3/i5/i7/i9/Ultra (1st-14th+ Gen) &amp; AMD Ryzen/X3D/FX/Athlon processors." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_CpuFullOpt" Content="Run Full AI CPU &amp; Power Optimize" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_PowerPlanOnly" Content="Activate DOBBEX Ultimate Power Plan" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="WIN32 PRIORITY SEPARATION (SCHEDULER LATENCY)" Foreground="#9D4EDD" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Controls foreground game CPU quantum slicing for lower input lag and smoother 1% low FPS." Foreground="#94A3B8" FontSize="12" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_Prio38" Content="38 / 0x26 (Recommended Gaming)" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_Prio42" Content="42 / 0x2A (Competitive Fixed)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_Prio26" Content="26 / 0x1A (Balanced)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_Prio2" Content="2 (Windows Default)" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="GAME PROCESS PRIORITY BOOSTER (SAFE HIGH PRIORITY)" Foreground="#00FF9D" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Boosts Valorant, Fortnite, CS2, Apex, Warzone, GTA V, FiveM, Minecraft, Roblox, PUBG, Overwatch 2, LoL, Rocket League, R6, Dota 2." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel Margin="0,0,0,10">
-                                        <Button x:Name="Btn_BoostTopGames" Content="Boost Top 15 Competitive Games" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_RevertTopGames" Content="Revert Game Priorities" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBox x:Name="Txt_CustomGameExe" Width="260" Height="34" Background="#0B0F17" Foreground="#FFFFFF" BorderBrush="#2D3E5E" Padding="8,6" FontFamily="Consolas" Text="MyGame.exe" Margin="0,0,8,0"/>
-                                        <Button x:Name="Btn_BoostCustomGame" Content="Boost Custom .EXE" Style="{StaticResource ActionBtn}"/>
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- PAGE 3: GPU & FPS -->
-                    <ScrollViewer x:Name="Page_Gpu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="GPU, DIRECTX &amp; FPS ENGINE" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="AUTO-DETECTED GRAPHICS ADAPTER(S)" Foreground="#9D4EDD" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="Gpu_DetailBanner" Text="Dynamic PnP class detection enabled for NVIDIA, AMD Radeon, Intel UHD/Iris/Arc, and Hybrid Dual-GPU laptops." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_GpuFullOpt" Content="Run Full AI GPU &amp; DirectX Optimize" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_GpuMsiMode" Content="Enable PCIe GPU MSI Interrupt Mode" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_ClearShaders" Content="Clean GPU &amp; DirectX Shader Cache" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="WINDOWS 10 GAMING PIPELINE CONTROLS" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_DvrOff" Content="Game Mode ON + Game DVR OFF" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_DvrOn" Content="Restore Game DVR Default" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_HagsOn" Content="Enable HAGS (Reboot)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_HagsOff" Content="Disable HAGS (Reboot)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_MpoOff" Content="Disable MPO (Fix DX11/12 Stutter)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_MpoOn" Content="Restore MPO Default" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="ADVANCED COMPETITIVE GPU OPTION (DESKTOP ONLY)" Foreground="#FFB020" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Locks NVIDIA GPU Dynamic P-State to max clocks on desktops (slightly higher idle watts, zero clock ramp delay). Skipped on laptops automatically." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <Button x:Name="Btn_NvidiaPState" Content="Apply NVIDIA Competitive P-State Lock (Desktop)" Style="{StaticResource ActionBtn}" HorizontalAlignment="Left"/>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- PAGE 4: RAM & STORAGE -->
-                    <ScrollViewer x:Name="Page_Ram" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="RAM, MEMORY &amp; STORAGE ENGINE" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="TIER-AWARE RAM &amp; STORAGE TUNING" Foreground="#00FF9D" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="Ram_DetailBanner" Text="Auto-calibrates SvcHostSplitThresholdInKB to exact RAM, smartly toggles Memory Compression by RAM tier, and adapts SysMain to SSD vs HDD." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_RamFullOpt" Content="Run AI RAM &amp; Storage Optimize" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_RamLivePurge" Content="Instant Live RAM Purge (Free Standby RAM)" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="DEEP JUNK, TEMP &amp; CACHE CLEANER" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Reclaims disk space from Temp folders, Crash Dumps, Delivery Optimization, and GPU Shader Caches." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_CleanTemp" Content="Clean Temp, Crash Dumps &amp; Shaders" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_CleanTempWU" Content="Deep Clean (+ Windows Update Cache)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- PAGE 5: NETWORK & PING -->
-                    <ScrollViewer x:Name="Page_Net" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="NETWORK &amp; LOW-PING ENGINE (WI-FI PROTECTED)" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
-
-                            <Border Background="#0C241E" BorderBrush="#00C47B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
-                                <TextBlock Text="WI-FI SHIELD ACTIVE: DOBBEX HEX NEVER disables Wi-Fi or breaks link speed/RSS. Only latency-causing power sleep and Nagle delays are removed." Foreground="#00FF9D" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="GAMING TCP/IP, NAGLE &amp; NIC OPTIMIZER" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_NetFullOpt" Content="Run Low-Ping Network Optimizer" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_PingTest" Content="Live Ping &amp; Jitter Test" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_NetRepair" Content="Repair Network &amp; Wi-Fi Stack" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="GAMING DNS BENCHMARK &amp; 1-CLICK SWITCHER" Foreground="#9D4EDD" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="Net_DnsBenchResult" Text="Click Benchmark DNS to test which gaming DNS gives the lowest ping from your ISP." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_DnsBench" Content="Benchmark Fastest DNS" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_DnsCF" Content="Cloudflare (1.1.1.1)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_DnsGoogle" Content="Google (8.8.8.8)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_DnsQuad9" Content="Quad9 (9.9.9.9)" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_DnsOpen" Content="OpenDNS" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_DnsAuto" Content="Reset Auto (DHCP)" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- PAGE 6: DEBLOAT & INPUT -->
-                    <ScrollViewer x:Name="Page_Debloat" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="DEBLOAT, PRIVACY &amp; INPUT LATENCY ENGINE" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="SAFE WINDOWS 10 DEBLOATER &amp; TELEMETRY SHIELD" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Removes preinstalled bloat apps, ads, and telemetry while preserving Microsoft Store, Xbox Gaming Services, Audio/GPU Control Panels, Calculator &amp; Photos." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_SafeDebloat" Content="Remove Safe Bloatware Apps" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_TelemetryOff" Content="Disable Telemetry, Ads &amp; Edge BG" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_HostsAdd" Content="Enable Telemetry Hosts Shield" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_HostsRem" Content="Remove Hosts Shield" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="RAW INPUT LATENCY &amp; VISUAL PERFORMANCE" Foreground="#00FF9D" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Applies 1:1 raw mouse curve (zero acceleration), fastest keyboard repeat, USB Selective Suspend OFF, MMCSS High Gaming Priority, and optional Visual FPS trim." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_InputOnly" Content="Optimize Mouse, Keyboard, USB &amp; MMCSS" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_InputAndVisuals" Content="Optimize Input + FPS Visual Effects Trim" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- PAGE 7: SERVICES MANAGER -->
-                    <ScrollViewer x:Name="Page_Services" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="SMART SERVICES MANAGER (WI-FI &amp; ANTI-CHEAT PROTECTED)" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
-
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="CURATED GAMING SERVICE PRESETS" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Wi-Fi, Audio, Defender, Store, Anti-Cheats (Vanguard/EAC/BattlEye/FACEIT) and Core Windows are permanently protected by the Safety Shield." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_SvcSafe" Content="Safe Gaming Preset (Recommended)" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_SvcComp" Content="Competitive Max FPS Preset" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_SvcRestore" Content="Restore All Services to Default" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="OPTIONAL FEATURE TOGGLES (MANUAL CONTROL)" Foreground="#9D4EDD" FontSize="11" FontWeight="Bold" Margin="0,0,0,10"/>
-                                    <UniformGrid Columns="2">
-                                        <StackPanel Orientation="Horizontal" Margin="0,4,8,4">
-                                            <TextBlock Text="Windows Update" Foreground="#E2E8F0" Width="125" VerticalAlignment="Center"/>
-                                            <Button x:Name="Btn_WuOff" Content="Disable" Style="{StaticResource DangerBtn}" Padding="10,5" Margin="0,0,6,0"/>
-                                            <Button x:Name="Btn_WuOn" Content="Enable" Style="{StaticResource SafeBtn}" Padding="10,5"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="8,4,0,4">
-                                            <TextBlock Text="Xbox / Game Bar" Foreground="#E2E8F0" Width="125" VerticalAlignment="Center"/>
-                                            <Button x:Name="Btn_XboxOff" Content="Disable" Style="{StaticResource DangerBtn}" Padding="10,5" Margin="0,0,6,0"/>
-                                            <Button x:Name="Btn_XboxOn" Content="Enable" Style="{StaticResource SafeBtn}" Padding="10,5"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,4,8,4">
-                                            <TextBlock Text="Print Spooler" Foreground="#E2E8F0" Width="125" VerticalAlignment="Center"/>
-                                            <Button x:Name="Btn_PrintOff" Content="Disable" Style="{StaticResource DangerBtn}" Padding="10,5" Margin="0,0,6,0"/>
-                                            <Button x:Name="Btn_PrintOn" Content="Enable" Style="{StaticResource SafeBtn}" Padding="10,5"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="8,4,0,4">
-                                            <TextBlock Text="Bluetooth" Foreground="#E2E8F0" Width="125" VerticalAlignment="Center"/>
-                                            <Button x:Name="Btn_BtOff" Content="Disable" Style="{StaticResource DangerBtn}" Padding="10,5" Margin="0,0,6,0"/>
-                                            <Button x:Name="Btn_BtOn" Content="Enable" Style="{StaticResource SafeBtn}" Padding="10,5"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,4,8,4">
-                                            <TextBlock Text="Remote Access" Foreground="#E2E8F0" Width="125" VerticalAlignment="Center"/>
-                                            <Button x:Name="Btn_RdpOff" Content="Disable" Style="{StaticResource DangerBtn}" Padding="10,5" Margin="0,0,6,0"/>
-                                            <Button x:Name="Btn_RdpOn" Content="Enable" Style="{StaticResource SafeBtn}" Padding="10,5"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="8,4,0,4">
-                                            <TextBlock Text="Windows Search" Foreground="#E2E8F0" Width="125" VerticalAlignment="Center"/>
-                                            <Button x:Name="Btn_SearchOff" Content="Disable" Style="{StaticResource DangerBtn}" Padding="10,5" Margin="0,0,6,0"/>
-                                            <Button x:Name="Btn_SearchOn" Content="Enable" Style="{StaticResource SafeBtn}" Padding="10,5"/>
-                                        </StackPanel>
+                                    <!-- 6 Clean DNS Cards -->
+                                    <UniformGrid Columns="3" Margin="-5,0,-5,12">
+                                        <Button x:Name="Btn_DnsCard_Cloudflare" Style="{StaticResource InteractiveCardBtn}">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="Cloudflare" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="1.1.1.1 / 1.0.0.1" Foreground="#9CA3AF" FontSize="12" FontFamily="Consolas" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="DnsPing_Cloudflare" Text="-- ms" Foreground="#38BDF8" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Button>
+                                        <Button x:Name="Btn_DnsCard_Google" Style="{StaticResource InteractiveCardBtn}">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="Google DNS" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="8.8.8.8 / 8.8.4.4" Foreground="#9CA3AF" FontSize="12" FontFamily="Consolas" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="DnsPing_Google" Text="-- ms" Foreground="#38BDF8" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Button>
+                                        <Button x:Name="Btn_DnsCard_Quad9" Style="{StaticResource InteractiveCardBtn}">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="Quad9 Security" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="9.9.9.9 / 149.112.112.112" Foreground="#9CA3AF" FontSize="12" FontFamily="Consolas" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="DnsPing_Quad9" Text="-- ms" Foreground="#38BDF8" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Button>
+                                        <Button x:Name="Btn_DnsCard_OpenDNS" Style="{StaticResource InteractiveCardBtn}">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="OpenDNS" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="208.67.222.222" Foreground="#9CA3AF" FontSize="12" FontFamily="Consolas" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="DnsPing_OpenDNS" Text="-- ms" Foreground="#38BDF8" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Button>
+                                        <Button x:Name="Btn_DnsCard_AdGuard" Style="{StaticResource InteractiveCardBtn}">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="AdGuard DNS" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="94.140.14.14 / 94.140.15.15" Foreground="#9CA3AF" FontSize="12" FontFamily="Consolas" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="DnsPing_AdGuard" Text="-- ms" Foreground="#38BDF8" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Button>
+                                        <Button x:Name="Btn_DnsCard_AutoDHCP" Style="{StaticResource InteractiveCardBtn}">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="Automatic (ISP DHCP)" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Restore Windows default DNS" Foreground="#9CA3AF" FontSize="11.5" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                                <TextBlock Text="Reset" Foreground="#9CA3AF" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Button>
                                     </UniformGrid>
                                 </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
+                            </ScrollViewer>
+                        </Grid>
 
-                    <!-- PAGE 8: REPAIR & BACKUP -->
-                    <ScrollViewer x:Name="Page_Repair" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                        <StackPanel Margin="0,0,6,8">
-                            <TextBlock Text="DIAGNOSTICS, REPAIR &amp; BACKUP CENTER" Foreground="#FFFFFF" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
+                        <!-- ================================================= -->
+                        <!-- PAGE 5: CLEANER, RAM, SCHEDULER & DIAGNOSTICS     -->
+                        <!-- ================================================= -->
+                        <Grid x:Name="Page_Tools" Visibility="Collapsed">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,6,6">
+                                    <TextBlock Text="Cleaner, Memory &amp; System Tools" Foreground="#F3F4F6" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,12"/>
 
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="SAFETY SNAPSHOTS &amp; 1-CLICK REVERT" Foreground="#00FF9D" FontSize="11" FontWeight="Bold" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="Rep_BackupInfo" Text="Checking C:\DobbexHex\Backups..." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_CreateRestorePt" Content="Create System Restore Point" Style="{StaticResource SafeBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_RestoreBackup" Content="Restore Last DOBBEX Backup" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_FactoryReset" Content="Reset ALL to Windows 10 Defaults" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
+                                    <UniformGrid Columns="2" Margin="-5,0,-5,12">
+                                        <Border Style="{StaticResource SurfaceCard}" Margin="5">
+                                            <StackPanel>
+                                                <TextBlock Text="Memory &amp; Junk Maintenance" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                                <TextBlock x:Name="Tools_RamLine" Text="Free standby RAM, GPU shader caches, and temp clutter safely." Foreground="#9CA3AF" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                                <WrapPanel>
+                                                    <Button x:Name="Btn_ToolRamPurge" Content="Purge Standby RAM" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
+                                                    <Button x:Name="Btn_ToolCleanTemp" Content="Clean Temp &amp; Shaders" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                    <Button x:Name="Btn_ToolCleanAll" Content="Deep Clean (+ Update Cache)" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border Style="{StaticResource SurfaceCard}" Margin="5">
+                                            <StackPanel>
+                                                <TextBlock Text="CPU Scheduler (Win32PrioritySeparation)" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                                <TextBlock Text="Fine-tune foreground game thread scheduling for lowest input delay." Foreground="#9CA3AF" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                                <WrapPanel>
+                                                    <Button x:Name="Btn_Prio38" Content="38 (Low Latency)" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
+                                                    <Button x:Name="Btn_Prio42" Content="42 (Competitive)" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                    <Button x:Name="Btn_Prio26" Content="26 (Balanced)" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                    <Button x:Name="Btn_Prio2" Content="2 (Default)" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock Text="Windows 10 Health &amp; Diagnostics" Foreground="#F3F4F6" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                            <TextBlock Text="Fix corrupt Windows system files causing random stutters/BSODs, remove telemetry hosts block, or inspect startup bloat." Foreground="#9CA3AF" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                            <WrapPanel>
+                                                <Button x:Name="Btn_ToolDismSfc" Content="Repair Windows Files (DISM + SFC)" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
+                                                <Button x:Name="Btn_ToolStartup" Content="Audit Startup Programs" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                <Button x:Name="Btn_ToolRemoveHosts" Content="Remove Telemetry Hosts Block" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                <Button x:Name="Btn_ToolRestoreSvcs" Content="Restore Default Services" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
-                            </Border>
+                            </ScrollViewer>
+                        </Grid>
 
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="SYSTEM HEALTH DIAGNOSTICS &amp; UTILITIES" Foreground="#00F0FF" FontSize="11" FontWeight="Bold" Margin="0,0,0,10"/>
-                                    <WrapPanel>
-                                        <Button x:Name="Btn_RunDismSfc" Content="Repair Corrupt Windows Files (DISM + SFC)" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_AuditStartup" Content="Audit Startup Programs" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_OpenLogs" Content="Open Logs &amp; Backups Folder" Style="{StaticResource ActionBtn}" Margin="0,0,8,8"/>
-                                        <Button x:Name="Btn_RebootNow" Content="Restart PC Now" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
-                                    </WrapPanel>
+                        <!-- ================================================= -->
+                        <!-- PAGE 6: BACKUP & RESTORE VAULT                    -->
+                        <!-- ================================================= -->
+                        <Grid x:Name="Page_Backup" Visibility="Collapsed">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,6,6">
+                                    <TextBlock Text="Backup &amp; Restore Center" Foreground="#F3F4F6" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                    <TextBlock Text="DOBBEX HEX records every registry value, service startup mode, power plan, and DNS setting before changing anything." Foreground="#9CA3AF" FontSize="12" Margin="0,0,0,14"/>
+
+                                    <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock Text="Saved Snapshots (C:\DobbexHex\Backups)" Foreground="#F3F4F6" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                            <TextBox x:Name="Bk_ListBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                                     Background="#14171B" Foreground="#D1D5DB" BorderBrush="#282E37" BorderThickness="1"
+                                                     FontFamily="Consolas" FontSize="11.5" Padding="10" Height="130"
+                                                     VerticalScrollBarVisibility="Auto" Margin="0,0,0,12"/>
+                                            <WrapPanel>
+                                                <Button x:Name="Btn_BkCreateRp" Content="Create Restore Point" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,8"/>
+                                                <Button x:Name="Btn_BkRestoreLatest" Content="Restore Last DOBBEX Backup" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                <Button x:Name="Btn_BkOpenFolder" Content="Open Backups &amp; Logs Folder" Style="{StaticResource GraphiteBtn}" Margin="0,0,8,8"/>
+                                                <Button x:Name="Btn_BkFactoryReset" Content="Reset ALL to Windows 10 Defaults" Style="{StaticResource DangerBtn}" Margin="0,0,8,8"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-                </Grid>
+                            </ScrollViewer>
+                        </Grid>
+
+                    </Grid>
+                </Border>
             </Grid>
 
-            <!-- Bottom Live Activity Console & Progress Bar -->
-            <Border Grid.Row="3" Background="#090C12" BorderBrush="#1D273B" BorderThickness="0,1,0,0" CornerRadius="0,0,14,14" Padding="14,8,14,10">
-                <Grid>
+            <!-- COLLAPSIBLE ACTIVITY LOG DRAWER (Hidden by Default -> Clean, Spacious App!) -->
+            <Border x:Name="LogDrawer" Grid.Row="2" Background="#121418" BorderBrush="#262C35" BorderThickness="0,1,0,0" Padding="14,8" Visibility="Collapsed">
+                <Grid Height="148">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="24"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-
-                    <Grid Grid.Row="0" Margin="0,0,0,4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="Prog_StatusText" Grid.Column="0" Text="DOBBEX HEX Ready." Foreground="#00F0FF" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                        <ProgressBar x:Name="Prog_Bar" Grid.Column="1" Height="7" Minimum="0" Maximum="100" Value="0" Background="#1A2234" Foreground="#00F0FF" BorderThickness="0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="Prog_PctText" Grid.Column="2" Text="0%" Foreground="#94A3B8" FontSize="11" FontFamily="Consolas" VerticalAlignment="Center" Margin="10,0,12,0"/>
-                        <Button x:Name="Btn_ClearLog" Grid.Column="3" Content="Clear Log" Style="{StaticResource ActionBtn}" Padding="8,2" FontSize="10.5"/>
+                    <Grid Grid.Row="0" Margin="0,0,0,6">
+                        <TextBlock Text="Live Activity Log" Foreground="#9CA3AF" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button x:Name="Btn_ClearLog" Content="Clear" Style="{StaticResource GraphiteBtn}" Padding="10,3" FontSize="11" HorizontalAlignment="Right"/>
                     </Grid>
-
                     <TextBox x:Name="Log_Box" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-                             Background="#06080D" Foreground="#A5F3FC" BorderBrush="#1B2538" BorderThickness="1"
+                             Background="#0D0F12" Foreground="#CBD5E1" BorderBrush="#232830" BorderThickness="1"
                              FontFamily="Consolas" FontSize="11" Padding="8,5"
                              VerticalScrollBarVisibility="Auto"/>
                 </Grid>
             </Border>
+
+            <!-- SLEEK MATTE FOOTER STATUS STRIP (34px) -->
+            <Grid Grid.Row="3" Background="{StaticResource BgChrome}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="2"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <ProgressBar x:Name="Prog_Bar" Grid.Row="0" Minimum="0" Maximum="100" Value="0"
+                             Background="#1E2228" Foreground="#3B82F6" BorderThickness="0"/>
+                <Grid Grid.Row="1" Margin="14,0,10,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="Footer_StatusDot" Width="7" Height="7" Fill="#34D399" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="Footer_StatusText" Text="Ready" Foreground="#9CA3AF" FontSize="11.5"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="dobbexhex.com" Foreground="#4B5563" FontSize="11" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <Button x:Name="Btn_ToggleLog" Content="Activity Log" Style="{StaticResource GraphiteBtn}" Padding="10,3" FontSize="11" Margin="0,0,6,0"/>
+                        <Button x:Name="Btn_FooterRestart" Content="Restart PC" Style="{StaticResource GraphiteBtn}" Padding="10,3" FontSize="11"/>
+                    </StackPanel>
+                </Grid>
+            </Grid>
         </Grid>
     </Border>
 </Window>
@@ -3364,378 +3964,1013 @@ function Start-DobbexWpfGui {
         return $false
     }
 
-    # Responsive sizing for 1366x768 and smaller screens
+    # Responsive sizing on smaller displays (e.g. 1366x768 laptops)
     try {
         $wa = [System.Windows.SystemParameters]::WorkArea
         if ($wa.Width -gt 0 -and $wa.Height -gt 0) {
-            $window.Width  = [Math]::Min(1140, [Math]::Floor($wa.Width * 0.94))
-            $window.Height = [Math]::Min(740,  [Math]::Floor($wa.Height * 0.94))
+            $window.Width  = [Math]::Min(1160, [Math]::Floor($wa.Width * 0.92))
+            $window.Height = [Math]::Min(730,  [Math]::Floor($wa.Height * 0.92))
         }
     } catch { }
 
-    # Lookup all named controls
+    # Lookup all named WPF controls
     $ctrl = @{}
     $names = @(
-        'TitleBar', 'HdrOsBadge', 'HdrProfileBadge', 'BtnMinimize', 'BtnClose',
-        'Nav_Dashboard', 'Nav_Cpu', 'Nav_Gpu', 'Nav_Ram', 'Nav_Net', 'Nav_Debloat', 'Nav_Services', 'Nav_Repair',
-        'SideBtn_Rescan', 'SideBtn_Restore',
-        'Page_Dashboard', 'Page_Cpu', 'Page_Gpu', 'Page_Ram', 'Page_Net', 'Page_Debloat', 'Page_Services', 'Page_Repair',
-        'Dash_AiTitle', 'Dash_AiSubtitle', 'Dash_ScoreBar', 'Dash_ScoreText', 'Btn_RunAiOptimize', 'Chk_SkipRestorePoint',
+        'RootBorder', 'Hdr_OsText', 'Btn_Minimize', 'Btn_MaxRestore', 'Btn_Close',
+        'RailColumn', 'Btn_ToggleRail', 'Btn_RailRescan',
+        'RailLbl_Menu', 'RailLbl_Overview', 'RailLbl_Tweaks', 'RailLbl_Games', 'RailLbl_Network', 'RailLbl_Tools', 'RailLbl_Backup', 'RailLbl_Rescan',
+        'Nav_Overview', 'Nav_Tweaks', 'Nav_Games', 'Nav_Network', 'Nav_Tools', 'Nav_Backup',
+        'Page_Overview', 'Page_Tweaks', 'Page_Games', 'Page_Network', 'Page_Tools', 'Page_Backup',
+        'Ov_SubLine', 'Btn_OvAutoSelect', 'Btn_OvQuickOptimize',
         'Card_CpuName', 'Card_CpuMeta', 'Card_GpuName', 'Card_GpuMeta', 'Card_RamName', 'Card_DiskMeta', 'Card_NetName', 'Card_OsMeta',
-        'Dash_AiReportBox',
-        'Cpu_DetailBanner', 'Btn_CpuFullOpt', 'Btn_PowerPlanOnly',
+        'Ov_ProfileTitle', 'Ov_ProfileBadge', 'Ov_ScoreText', 'Ov_ScoreBar', 'Ov_ReportBox',
+        'Btn_QuickRamPurge', 'Btn_QuickCleanCache', 'Btn_QuickDnsBench', 'Btn_QuickRestorePt',
+        'Twk_StatusSummary', 'Txt_TweakSearch', 'Btn_ApplySelectedTweaks', 'Btn_SmartSelectTweaks', 'Btn_ClearTweaks', 'Btn_UndoTweaks',
+        'Col_CoreTweaks', 'Col_AdvTweaks', 'Col_LiveToggles',
+        'Chk_RestorePoint', 'Chk_PowerPlan', 'Chk_CpuOptimize', 'Chk_CpuPriority38', 'Chk_GpuOptimize', 'Chk_GpuMsiMode',
+        'Chk_GameModeDvr', 'Chk_RamStorage', 'Chk_NetworkOptimize', 'Chk_SafeDebloat', 'Chk_TelemetryPrivacy', 'Chk_CleanShadersTemp',
+        'Chk_InputMouseKbUsb', 'Chk_VisualFpsTrim', 'Chk_MpoFix', 'Chk_BoostTop15Games', 'Chk_ServicesSafe', 'Chk_ServicesComp',
+        'Chk_HostsShield', 'Chk_NvidiaPState', 'Chk_LiveRamPurge', 'Chk_CleanWuCache', 'Chk_IdleMaintOff', 'Chk_MenuDelayZero',
+        'Tog_GameMode', 'Tog_DisableGameDvr', 'Tog_Hags', 'Tog_DisableMpo', 'Tog_DarkTheme', 'Tog_ShowFileExt',
+        'Tog_DisableTransparency', 'Tog_DisableBgApps', 'Tog_DisablePowerThrottle', 'Tog_DisableWinUpdate',
+        'Tog_DisableXboxSvc', 'Tog_DisablePrint', 'Tog_DisableBluetooth', 'Tog_DisableRdp', 'Tog_DisableSearch',
+        'Btn_GamesApply', 'Btn_GamesSelectAll', 'Btn_GamesClear', 'Btn_GamesRevertAll', 'Txt_GameSearch',
+        'Games_WrapPanel', 'Txt_CustomExe', 'Btn_BoostCustomExe',
+        'Btn_NetOptimize', 'Btn_NetPingTest', 'Btn_NetRepair', 'Net_BenchSummary', 'Btn_NetDnsBench',
+        'Btn_DnsCard_Cloudflare', 'Btn_DnsCard_Google', 'Btn_DnsCard_Quad9', 'Btn_DnsCard_OpenDNS', 'Btn_DnsCard_AdGuard', 'Btn_DnsCard_AutoDHCP',
+        'DnsPing_Cloudflare', 'DnsPing_Google', 'DnsPing_Quad9', 'DnsPing_OpenDNS', 'DnsPing_AdGuard',
+        'Tools_RamLine', 'Btn_ToolRamPurge', 'Btn_ToolCleanTemp', 'Btn_ToolCleanAll',
         'Btn_Prio38', 'Btn_Prio42', 'Btn_Prio26', 'Btn_Prio2',
-        'Btn_BoostTopGames', 'Btn_RevertTopGames', 'Txt_CustomGameExe', 'Btn_BoostCustomGame',
-        'Gpu_DetailBanner', 'Btn_GpuFullOpt', 'Btn_GpuMsiMode', 'Btn_ClearShaders',
-        'Btn_DvrOff', 'Btn_DvrOn', 'Btn_HagsOn', 'Btn_HagsOff', 'Btn_MpoOff', 'Btn_MpoOn', 'Btn_NvidiaPState',
-        'Ram_DetailBanner', 'Btn_RamFullOpt', 'Btn_RamLivePurge', 'Btn_CleanTemp', 'Btn_CleanTempWU',
-        'Btn_NetFullOpt', 'Btn_PingTest', 'Btn_NetRepair', 'Net_DnsBenchResult',
-        'Btn_DnsBench', 'Btn_DnsCF', 'Btn_DnsGoogle', 'Btn_DnsQuad9', 'Btn_DnsOpen', 'Btn_DnsAuto',
-        'Btn_SafeDebloat', 'Btn_TelemetryOff', 'Btn_HostsAdd', 'Btn_HostsRem', 'Btn_InputOnly', 'Btn_InputAndVisuals',
-        'Btn_SvcSafe', 'Btn_SvcComp', 'Btn_SvcRestore',
-        'Btn_WuOff', 'Btn_WuOn', 'Btn_XboxOff', 'Btn_XboxOn', 'Btn_PrintOff', 'Btn_PrintOn',
-        'Btn_BtOff', 'Btn_BtOn', 'Btn_RdpOff', 'Btn_RdpOn', 'Btn_SearchOff', 'Btn_SearchOn',
-        'Rep_BackupInfo', 'Btn_CreateRestorePt', 'Btn_RestoreBackup', 'Btn_FactoryReset',
-        'Btn_RunDismSfc', 'Btn_AuditStartup', 'Btn_OpenLogs', 'Btn_RebootNow',
-        'Prog_StatusText', 'Prog_Bar', 'Prog_PctText', 'Btn_ClearLog', 'Log_Box'
+        'Btn_ToolDismSfc', 'Btn_ToolStartup', 'Btn_ToolRemoveHosts', 'Btn_ToolRestoreSvcs',
+        'Bk_ListBox', 'Btn_BkCreateRp', 'Btn_BkRestoreLatest', 'Btn_BkOpenFolder', 'Btn_BkFactoryReset',
+        'LogDrawer', 'Btn_ClearLog', 'Log_Box', 'Prog_Bar', 'Footer_StatusDot', 'Footer_StatusText', 'Btn_ToggleLog', 'Btn_FooterRestart'
     )
     foreach ($n in $names) {
         $ctrl[$n] = $window.FindName($n)
     }
 
-    # Wire WPF live logging, progress, and message pump via Script-scoped references
     $Script:WpfWindow = $window
     $Script:WpfCtrl   = $ctrl
     $Script:UiMode    = 'WPF'
-    $Script:UiPumpCallback = {
-        try {
-            if ($null -ne $Script:WpfWindow) {
-                $Script:WpfWindow.Dispatcher.Invoke([Action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
-            }
-        } catch { }
+    $Script:SuppressToggleEvents = $false
+    $Script:RailExpanded         = $false
+
+    # Cached Brushes
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $brNavActiveBg     = $bc.ConvertFrom('#222730')
+    $brNavActiveBorder = $bc.ConvertFrom('#3B82F6')
+    $brNavActiveFg     = $bc.ConvertFrom('#F3F4F6')
+    $brNavIdleBg       = [System.Windows.Media.Brushes]::Transparent
+    $brNavIdleBorder   = [System.Windows.Media.Brushes]::Transparent
+    $brNavIdleFg       = $bc.ConvertFrom('#9CA3AF')
+    $brDotGreen        = $bc.ConvertFrom('#34D399')
+    $brDotBlue         = $bc.ConvertFrom('#3B82F6')
+    $brDotAmber        = $bc.ConvertFrom('#F59E0B')
+
+    # ------------------------------------------------------------------
+    # ZERO-LAG BACKGROUND RUNSPACE ENGINE (60fps UI, Never Freezes!)
+    # ------------------------------------------------------------------
+    $Script:BgSync = [hashtable]::Synchronized(@{
+        LogQueue     = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]')
+        Progress     = 0
+        Status       = 'Ready'
+        IsRunning    = $false
+        Error        = $null
+        Result       = $null
+        Profile      = $Script:SystemProfile
+        AiPlan       = $Script:AiPlan
+        ActiveBackup = $Script:ActiveBackup
+        ToggleStates = $Script:ToggleStates
+        ActionCode   = ''
+        ActionArg    = $null
+        Config       = $null
+    })
+    $Script:BgRunspace   = $null
+    $Script:BgPowerShell = $null
+    $Script:BgHandle     = $null
+    $Script:BgOnComplete = $null
+
+    # Pre-build reusable InitialSessionState snapshot of all *-Dobbex* functions once
+    $Script:BgIss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($fn in @(Get-ChildItem -Path 'Function:\*-Dobbex*' -ErrorAction SilentlyContinue)) {
+        $Script:BgIss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn.Name, $fn.Definition)))
     }
-    $Script:UiLogCallback = {
-        param([string]$Line, [string]$Lvl)
+
+    $appendLogUi = {
+        param([string]$Line)
         try {
-            if ($null -ne $Script:WpfCtrl -and $null -ne $Script:WpfCtrl['Log_Box']) {
-                $Script:WpfCtrl['Log_Box'].AppendText($Line + "`r`n")
-                $Script:WpfCtrl['Log_Box'].ScrollToEnd()
-            }
-        } catch { }
-    }
-    $Script:UiProgCallback = {
-        param([int]$Pct, [string]$Stat)
-        try {
-            if ($null -ne $Script:WpfCtrl) {
-                $Script:WpfCtrl['Prog_Bar'].Value = $Pct
-                $Script:WpfCtrl['Prog_PctText'].Text = ("{0}%" -f $Pct)
-                if ($Stat) { $Script:WpfCtrl['Prog_StatusText'].Text = $Stat }
-            }
+            $Script:WpfCtrl['Log_Box'].AppendText($Line + "`r`n")
+            $Script:WpfCtrl['Log_Box'].ScrollToEnd()
         } catch { }
     }
 
-    # Navigation tab switcher
-    $navPages = @(
-        @{ Btn = 'Nav_Dashboard'; Page = 'Page_Dashboard' },
-        @{ Btn = 'Nav_Cpu';       Page = 'Page_Cpu' },
-        @{ Btn = 'Nav_Gpu';       Page = 'Page_Gpu' },
-        @{ Btn = 'Nav_Ram';       Page = 'Page_Ram' },
-        @{ Btn = 'Nav_Net';       Page = 'Page_Net' },
-        @{ Btn = 'Nav_Debloat';   Page = 'Page_Debloat' },
-        @{ Btn = 'Nav_Services';  Page = 'Page_Services' },
-        @{ Btn = 'Nav_Repair';    Page = 'Page_Repair' }
+    # 60ms UI DispatcherTimer smoothly drains logs & progress from background Runspace
+    $Script:BgTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $Script:BgTimer.Interval = [TimeSpan]::FromMilliseconds(60)
+    $Script:BgTimer.Add_Tick({
+        $sync = $Script:BgSync
+        $drained = 0
+        $line = $null
+        while ($drained -lt 40 -and $sync.LogQueue.TryDequeue([ref]$line)) {
+            & $appendLogUi ([string]$line)
+            $drained++
+        }
+
+        $Script:WpfCtrl['Prog_Bar'].Value = $sync.Progress
+        $Script:WpfCtrl['Footer_StatusText'].Text = [string]$sync.Status
+
+        if ($null -ne $Script:BgHandle -and $Script:BgHandle.IsCompleted) {
+            $Script:BgTimer.Stop()
+            try {
+                [void]$Script:BgPowerShell.EndInvoke($Script:BgHandle)
+            } catch {
+                & $appendLogUi ("[ERROR] Worker finished with exception: {0}" -f $_.Exception.Message)
+            }
+            try { $Script:BgPowerShell.Dispose() } catch { }
+            try { $Script:BgRunspace.Close(); $Script:BgRunspace.Dispose() } catch { }
+
+            $Script:BgPowerShell = $null
+            $Script:BgRunspace   = $null
+            $Script:BgHandle     = $null
+
+            # Drain any final log entries
+            while ($sync.LogQueue.TryDequeue([ref]$line)) {
+                & $appendLogUi ([string]$line)
+            }
+
+            # Sync state back to main thread
+            if ($null -ne $sync.Profile)      { $Script:SystemProfile = $sync.Profile }
+            if ($null -ne $sync.AiPlan)       { $Script:AiPlan        = $sync.AiPlan }
+            $Script:ActiveBackup = $sync.ActiveBackup
+            if ($null -ne $sync.ToggleStates) { $Script:ToggleStates  = $sync.ToggleStates }
+
+            $sync.IsRunning = $false
+            $Script:WpfCtrl['Footer_StatusDot'].Fill = if ($sync.Error) { $brDotAmber } else { $brDotGreen }
+            $Script:WpfCtrl['Prog_Bar'].Value = 100
+
+            $cb = $Script:BgOnComplete
+            $Script:BgOnComplete = $null
+            if ($null -ne $cb) {
+                try { & $cb $sync.Result $sync.Error $sync.ActionArg } catch { }
+            }
+        }
+    })
+
+    $startBgJob = {
+        param(
+            [string]$StatusText,
+            [string]$WorkerCode,
+            $Arg = $null,
+            [scriptblock]$OnComplete = $null
+        )
+        if ($Script:BgSync.IsRunning) {
+            & $appendLogUi '[INFO] Another task is running in the background. Please wait a moment...'
+            return
+        }
+
+        $Script:BgSync.IsRunning    = $true
+        $Script:BgSync.Error        = $null
+        $Script:BgSync.Result       = $null
+        $Script:BgSync.Progress     = 8
+        $Script:BgSync.Status       = $StatusText
+        $Script:BgSync.Profile      = $Script:SystemProfile
+        $Script:BgSync.AiPlan       = $Script:AiPlan
+        $Script:BgSync.ActiveBackup = $Script:ActiveBackup
+        $Script:BgSync.ToggleStates = $Script:ToggleStates
+        $Script:BgSync.ActionCode   = $WorkerCode
+        $Script:BgSync.ActionArg    = $Arg
+        $Script:BgSync.Config       = @{
+            AppName           = $Script:AppName
+            AppSubtitle       = $Script:AppSubtitle
+            AppVersion        = $Script:AppVersion
+            AppWebsite        = $Script:AppWebsite
+            RemoteUrl         = $Script:RemoteUrl
+            BaseDir           = $Script:BaseDir
+            BackupDir         = $Script:BackupDir
+            LogDir            = $Script:LogDir
+            SessionStamp      = $Script:SessionStamp
+            LogFile           = $Script:LogFile
+            ProtectedServices = $Script:ProtectedServices
+        }
+
+        $Script:BgOnComplete = $OnComplete
+        $Script:WpfCtrl['Footer_StatusDot'].Fill = $brDotBlue
+        $Script:WpfCtrl['Footer_StatusText'].Text = $StatusText
+        $Script:WpfCtrl['Prog_Bar'].Value = 8
+
+        $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($Script:BgIss)
+        $rs.Open()
+        $rs.SessionStateProxy.SetVariable('Sync', $Script:BgSync)
+
+        $ps = [System.Management.Automation.PowerShell]::Create()
+        $ps.Runspace = $rs
+
+        $workerWrapper = @'
+Set-StrictMode -Off
+$ErrorActionPreference = 'Continue'
+$cfg = $Sync.Config
+$Script:AppName           = $cfg.AppName
+$Script:AppSubtitle       = $cfg.AppSubtitle
+$Script:AppVersion        = $cfg.AppVersion
+$Script:AppWebsite        = $cfg.AppWebsite
+$Script:RemoteUrl         = $cfg.RemoteUrl
+$Script:BaseDir           = $cfg.BaseDir
+$Script:BackupDir         = $cfg.BackupDir
+$Script:LogDir            = $cfg.LogDir
+$Script:SessionStamp      = $cfg.SessionStamp
+$Script:LogFile           = $cfg.LogFile
+$Script:ProtectedServices = $cfg.ProtectedServices
+$Script:SystemProfile     = $Sync.Profile
+$Script:AiPlan            = $Sync.AiPlan
+$Script:ActiveBackup      = $Sync.ActiveBackup
+$Script:ToggleStates      = $Sync.ToggleStates
+$Script:UiPumpCallback    = $null
+$Script:UiLogCallback     = {
+    param([string]$Line, [string]$Lvl)
+    $Sync.LogQueue.Enqueue($Line)
+}
+$Script:UiProgCallback    = {
+    param([int]$Pct, [string]$Stat)
+    $Sync.Progress = $Pct
+    if ($Stat) { $Sync.Status = $Stat }
+}
+try {
+    $sb = [scriptblock]::Create($Sync.ActionCode)
+    $Sync.Result = (& $sb $Sync.ActionArg)
+} catch {
+    $Sync.Error = $_.Exception.Message
+    $Sync.LogQueue.Enqueue(("[ERROR] {0}" -f $_.Exception.Message))
+} finally {
+    $Sync.Profile      = $Script:SystemProfile
+    $Sync.AiPlan       = $Script:AiPlan
+    $Sync.ActiveBackup = $Script:ActiveBackup
+    $Sync.ToggleStates = $Script:ToggleStates
+}
+'@
+        [void]$ps.AddScript($workerWrapper)
+        $Script:BgRunspace   = $rs
+        $Script:BgPowerShell = $ps
+        $Script:BgHandle     = $ps.BeginInvoke()
+        $Script:BgTimer.Start()
+    }
+
+    # ------------------------------------------------------------------
+    # NAVIGATION, RAIL COLLAPSE & WINDOW CHROME BEHAVIOR
+    # ------------------------------------------------------------------
+    $navMap = @(
+        @{ Btn = 'Nav_Overview'; Page = 'Page_Overview' },
+        @{ Btn = 'Nav_Tweaks';   Page = 'Page_Tweaks' },
+        @{ Btn = 'Nav_Games';    Page = 'Page_Games' },
+        @{ Btn = 'Nav_Network';  Page = 'Page_Network' },
+        @{ Btn = 'Nav_Tools';    Page = 'Page_Tools' },
+        @{ Btn = 'Nav_Backup';   Page = 'Page_Backup' }
     )
-    $brushActiveBg     = (New-Object System.Windows.Media.BrushConverter).ConvertFrom('#162136')
-    $brushActiveBorder = (New-Object System.Windows.Media.BrushConverter).ConvertFrom('#00F0FF')
-    $brushActiveFg     = (New-Object System.Windows.Media.BrushConverter).ConvertFrom('#00F0FF')
-    $brushIdleBg       = [System.Windows.Media.Brushes]::Transparent
-    $brushIdleBorder   = [System.Windows.Media.Brushes]::Transparent
-    $brushIdleFg       = (New-Object System.Windows.Media.BrushConverter).ConvertFrom('#94A3B8')
 
-    $switchTab = {
+    $switchPage = {
         param([string]$TargetPage)
-        foreach ($np in $navPages) {
-            $isSel = ($np.Page -eq $TargetPage)
-            $ctrl[$np.Page].Visibility = if ($isSel) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-            $ctrl[$np.Btn].Background  = if ($isSel) { $brushActiveBg } else { $brushIdleBg }
-            $ctrl[$np.Btn].BorderBrush = if ($isSel) { $brushActiveBorder } else { $brushIdleBorder }
-            $ctrl[$np.Btn].Foreground  = if ($isSel) { $brushActiveFg } else { $brushIdleFg }
+        foreach ($item in $navMap) {
+            $active = ($item.Page -eq $TargetPage)
+            $ctrl[$item.Page].Visibility = if ($active) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            $ctrl[$item.Btn].Background  = if ($active) { $brNavActiveBg } else { $brNavIdleBg }
+            $ctrl[$item.Btn].BorderBrush = if ($active) { $brNavActiveBorder } else { $brNavIdleBorder }
+            $ctrl[$item.Btn].Foreground  = if ($active) { $brNavActiveFg } else { $brNavIdleFg }
         }
     }
 
-    foreach ($np in $navPages) {
-        $btn = $ctrl[$np.Btn]
-        $btn.Tag = $np.Page
+    foreach ($item in $navMap) {
+        $btn = $ctrl[$item.Btn]
+        $btn.Tag = $item.Page
         $btn.Add_Click({
             param($sender, $e)
-            & $switchTab ([string]$sender.Tag)
+            & $switchPage ([string]$sender.Tag)
         })
     }
 
-    # Clear placeholder text on custom game box focus
-    $ctrl['Txt_CustomGameExe'].Add_GotFocus({
-        if ($Script:WpfCtrl['Txt_CustomGameExe'].Text -eq 'MyGame.exe') {
-            $Script:WpfCtrl['Txt_CustomGameExe'].Text = ''
-        }
+    # Expand / Collapse Left Icon Rail cleanly
+    $railLabels = @('RailLbl_Menu', 'RailLbl_Overview', 'RailLbl_Tweaks', 'RailLbl_Games', 'RailLbl_Network', 'RailLbl_Tools', 'RailLbl_Backup', 'RailLbl_Rescan')
+    $ctrl['Btn_ToggleRail'].Add_Click({
+        $Script:RailExpanded = -not $Script:RailExpanded
+        $ctrl['RailColumn'].Width = if ($Script:RailExpanded) { New-Object System.Windows.GridLength(192) } else { New-Object System.Windows.GridLength(58) }
+        $vis = if ($Script:RailExpanded) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        foreach ($rl in $railLabels) { $ctrl[$rl].Visibility = $vis }
     })
 
-    # Refresh Dashboard & Hardware Telemetry UI helper
-    $refreshDashboard = {
-        $prof = Get-DobbexSystemProfile
-        $ai   = Invoke-DobbexAiAnalysis -Profile $prof
-
-        $osShort = if ($prof.IsWin11) { "WIN11 B$($prof.OsBuild)" } else { "WIN10 $($prof.OsDisplayVersion) B$($prof.OsBuild)" }
-        $ctrl['HdrOsBadge'].Text      = $osShort
-        $ctrl['HdrProfileBadge'].Text = $ai.ProfileBadge
-
-        $ctrl['Dash_AiTitle'].Text    = $ai.ProfileTitle
-        $ctrl['Dash_AiSubtitle'].Text = ("Detected {0} ({1}) + {2} | {3} GB RAM | {4} | {5}" -f $prof.Cpu.DisplayName, $prof.Cpu.GenLabel, $prof.PrimaryGpu.Name, $prof.RamTotalGB, $prof.DiskType, $prof.FormFactor)
-        $ctrl['Dash_ScoreBar'].Value  = $ai.HealthScore
-        $ctrl['Dash_ScoreText'].Text  = ("{0} / 100" -f $ai.HealthScore)
-
-        $cpuExtra = "{0} | {1}C/{2}T | {3}" -f $prof.Cpu.GenLabel, $prof.Cpu.Cores, $prof.Cpu.Threads, $prof.FormFactor
-        if ($prof.Cpu.IsHybrid) { $cpuExtra += ' | Hybrid P+E' }
-        if ($prof.Cpu.IsX3D)    { $cpuExtra += ' | 3D V-Cache' }
-        $ctrl['Card_CpuName'].Text = $prof.Cpu.DisplayName
-        $ctrl['Card_CpuMeta'].Text = $cpuExtra
-
-        $gpuExtra = "{0} | {1} GB VRAM | MSI: {2} | HAGS: {3}" -f $prof.PrimaryGpu.Vendor, $prof.PrimaryGpu.VramGB, $(if ($prof.PrimaryGpu.MsiEnabled) { 'ON' } else { 'OFF' }), $(if ($prof.HagsEnabled) { 'ON' } else { 'OFF' })
-        if ($prof.IsHybridGpu) { $gpuExtra += ' | Dual-GPU' }
-        $ctrl['Card_GpuName'].Text = $prof.PrimaryGpu.Name
-        $ctrl['Card_GpuMeta'].Text = $gpuExtra
-
-        $ramSpeedStr = if ($prof.RamSpeedMhz -gt 0) { " @ $($prof.RamSpeedMhz) MHz" } else { '' }
-        $ctrl['Card_RamName'].Text  = ("{0} GB RAM{1} ({2} MB Free)" -f $prof.RamTotalGB, $ramSpeedStr, $prof.RamFreeMB)
-        $ctrl['Card_DiskMeta'].Text = ("OS Drive: {0} ({1} GB Free) | MemComp: {2}" -f $prof.DiskType, $prof.DiskFreeGB, $(if ($prof.MemoryCompression) { 'ON' } else { 'OFF' }))
-
-        $ctrl['Card_NetName'].Text = ("{0}: {1} ({2})" -f $prof.NetworkType, $prof.NetworkName, $prof.NetworkSpeed)
-        $ctrl['Card_OsMeta'].Text  = ("Power: {0} | GameDVR: {1}" -f $prof.ActivePowerPlanName, $(if ($prof.GameDvrEnabled) { 'ON (Lag!)' } else { 'OFF' }))
-
-        # Page banners
-        $ctrl['Cpu_DetailBanner'].Text = ("CPU: {0} ({1}, {2}C/{3}T, Tier: {4}, {5})" -f $prof.Cpu.DisplayName, $prof.Cpu.GenLabel, $prof.Cpu.Cores, $prof.Cpu.Threads, $prof.Cpu.Tier, $prof.FormFactor)
-        $gpuNames = (@($prof.Gpus) | ForEach-Object { "$($_.Name) ($($_.VramGB)GB)" }) -join '  +  '
-        $ctrl['Gpu_DetailBanner'].Text = ("Detected GPU(s): {0}" -f $gpuNames)
-        $ctrl['Ram_DetailBanner'].Text = ("RAM: {0} GB ({1}) | OS Disk: {2} ({3} GB Free) | SysMain: {4}" -f $prof.RamTotalGB, $prof.RamTier, $prof.DiskType, $prof.DiskFreeGB, $(if ($prof.SysMainRunning) { 'Running' } else { 'Stopped' }))
-
-        # Latest backup indicator
-        $latestBk = Get-DobbexLatestBackup
-        if ($null -ne $latestBk) {
-            $ctrl['Rep_BackupInfo'].Text = ("Latest Backup Snapshot: {0} ({1})" -f $latestBk.Name, $latestBk.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))
+    # Native WindowChrome Maximize/Minimize/Close + Maximize Overflow Fix
+    $ctrl['Btn_Minimize'].Add_Click({ $window.WindowState = [System.Windows.WindowState]::Minimized })
+    $ctrl['Btn_MaxRestore'].Add_Click({
+        if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) {
+            $window.WindowState = [System.Windows.WindowState]::Normal
         } else {
-            $ctrl['Rep_BackupInfo'].Text = 'No DOBBEX HEX snapshot saved yet. One will be created automatically before any tweak runs.'
+            $window.WindowState = [System.Windows.WindowState]::Maximized
         }
-
-        # Build AI diagnosis text
-        $sb = New-Object System.Text.StringBuilder
-        [void]$sb.AppendLine(("=== DOBBEX HEX AI VERDICT: {0} [{1}] ===" -f $ai.ProfileTitle, $ai.ProfileBadge))
-        if ($prof.IsWin11) {
-            [void]$sb.AppendLine('[NOTE] Windows 11 detected. This script is tuned specifically for Windows 10; proceed safely or wait for Win11 edition.')
-        }
-        if ($ai.Bottlenecks.Count -gt 0) {
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine(("DETECTED BOTTLENECKS ({0}):" -f $ai.Bottlenecks.Count))
-            foreach ($b in $ai.Bottlenecks) {
-                [void]$sb.AppendLine(("  [!] {0}" -f $b))
-            }
+    })
+    $ctrl['Btn_Close'].Add_Click({ $window.Close() })
+    $window.Add_StateChanged({
+        if ($window.WindowState -eq [System.Windows.WindowState]::Maximized) {
+            $ctrl['RootBorder'].Margin = New-Object System.Windows.Thickness(7)
         } else {
-            [void]$sb.AppendLine('  [OK] Zero major gaming bottlenecks detected! System is tuned.')
+            $ctrl['RootBorder'].Margin = New-Object System.Windows.Thickness(0)
         }
-        [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('AI RECOMMENDED ACTIONS FOR THIS PC:')
-        foreach ($act in $ai.Actions) {
-            [void]$sb.AppendLine(("  * [{0}] {1}" -f $act.Category, $act.Decision))
-            [void]$sb.AppendLine(("      Reason: {0}" -f $act.Reason))
-        }
-        $ctrl['Dash_AiReportBox'].Text = $sb.ToString()
-    }
+    })
+    $window.Add_Closing({
+        try { $Script:BgTimer.Stop() } catch { }
+        try { if ($null -ne $Script:BgPowerShell) { $Script:BgPowerShell.Stop(); $Script:BgPowerShell.Dispose() } } catch { }
+        try { if ($null -ne $Script:BgRunspace)   { $Script:BgRunspace.Close(); $Script:BgRunspace.Dispose() } } catch { }
+    })
 
-    # Safe action runner wrapper prevents double-click race conditions
-    $runAction = {
-        param([string]$Label, [scriptblock]$ActionBlock, [switch]$RefreshAfter)
-        if ($Script:IsBusy) {
-            Write-DobbexLog 'An optimization task is already running. Please wait...' 'WARN'
-            return
+    # Bottom Activity Log Drawer Toggle
+    $ctrl['Btn_ToggleLog'].Add_Click({
+        if ($ctrl['LogDrawer'].Visibility -eq [System.Windows.Visibility]::Visible) {
+            $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Collapsed
+        } else {
+            $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
         }
-        $Script:IsBusy = $true
-        try {
-            Set-DobbexProgress -Percent 10 -Status $Label
-            & $ActionBlock
-            Set-DobbexProgress -Percent 100 -Status ("Done: {0}" -f $Label)
-            if ($RefreshAfter) {
-                & $refreshDashboard
-            }
-        } catch {
-            Write-DobbexLog ("Action error ({0}): {1}" -f $Label, $_.Exception.Message) 'ERROR'
-        } finally {
-            $Script:IsBusy = $false
-        }
-    }
-
-    # Window chrome events
-    $ctrl['TitleBar'].Add_MouseLeftButtonDown({ try { $window.DragMove() } catch { } })
-    $ctrl['BtnMinimize'].Add_Click({ $window.WindowState = [System.Windows.WindowState]::Minimized })
-    $ctrl['BtnClose'].Add_Click({ $window.Close() })
+    })
     $ctrl['Btn_ClearLog'].Add_Click({ $ctrl['Log_Box'].Clear() })
-
-    # Sidebar quick buttons
-    $ctrl['SideBtn_Rescan'].Add_Click({ & $runAction 'Re-scanning system hardware...' { & $refreshDashboard } })
-    $ctrl['SideBtn_Restore'].Add_Click({
-        $ans = [System.Windows.MessageBox]::Show('Restore all settings from the latest DOBBEX HEX backup snapshot?', 'DOBBEX HEX - Confirm Restore', 'YesNo', 'Question')
-        if ($ans -eq 'Yes') { & $runAction 'Restoring last backup snapshot...' { Restore-DobbexFromBackup | Out-Null } -RefreshAfter }
-    })
-
-    # Page 1: AI Dashboard
-    $ctrl['Btn_RunAiOptimize'].Add_Click({
-        $skipRp = [bool]$ctrl['Chk_SkipRestorePoint'].IsChecked
-        & $runAction 'Running DOBBEX HEX 1-Click AI Auto-Optimize...' {
-            $res = Invoke-DobbexAiAutoOptimize -SkipRestorePoint:$skipRp
-            [System.Windows.MessageBox]::Show(
-                ("DOBBEX HEX AI Auto-Optimize Complete!`r`n`r`nGaming Health Score: {0}/100 -> {1}/100`r`nWi-Fi, Defender, Store, Xbox & Anti-Cheats remained 100% protected.`r`n`r`nPlease RESTART your PC to activate all kernel, power & GPU gains." -f $res.ScoreBefore, $res.ScoreAfter),
-                'DOBBEX HEX - AI Optimization Complete', 'OK', 'Information'
-            ) | Out-Null
-        } -RefreshAfter
-    })
-
-    # Page 2: CPU & Power
-    $ctrl['Btn_CpuFullOpt'].Add_Click({ & $runAction 'Optimizing CPU & Power...' { Invoke-DobbexCpuOptimize } -RefreshAfter })
-    $ctrl['Btn_PowerPlanOnly'].Add_Click({ & $runAction 'Activating DOBBEX Ultimate Power Plan...' { Invoke-DobbexPowerPlan | Out-Null } -RefreshAfter })
-    $ctrl['Btn_Prio38'].Add_Click({ & $runAction 'Setting Win32PrioritySeparation = 38...' { Set-DobbexWin32Priority -Value 38 } -RefreshAfter })
-    $ctrl['Btn_Prio42'].Add_Click({ & $runAction 'Setting Win32PrioritySeparation = 42...' { Set-DobbexWin32Priority -Value 42 } -RefreshAfter })
-    $ctrl['Btn_Prio26'].Add_Click({ & $runAction 'Setting Win32PrioritySeparation = 26...' { Set-DobbexWin32Priority -Value 26 } -RefreshAfter })
-    $ctrl['Btn_Prio2'].Add_Click({  & $runAction 'Restoring Win32PrioritySeparation = 2...' { Set-DobbexWin32Priority -Value 2 } -RefreshAfter })
-    $ctrl['Btn_BoostTopGames'].Add_Click({ & $runAction 'Boosting Top 15 Competitive Games...' { Set-DobbexGamePriorities } })
-    $ctrl['Btn_RevertTopGames'].Add_Click({ & $runAction 'Reverting Game Priorities...' { Set-DobbexGamePriorities -Revert } })
-    $ctrl['Btn_BoostCustomGame'].Add_Click({
-        $exe = $ctrl['Txt_CustomGameExe'].Text
-        if ($exe -and $exe -ne 'MyGame.exe') {
-            & $runAction ("Boosting custom game: {0}..." -f $exe) { Set-DobbexGamePriorities -Executables @($exe) }
-        } else {
-            Write-DobbexLog 'Enter a valid game executable name first (e.g. cs2.exe or GTA5.exe).' 'WARN'
-        }
-    })
-
-    # Page 3: GPU & FPS
-    $ctrl['Btn_GpuFullOpt'].Add_Click({ & $runAction 'Optimizing GPU & DirectX...' { Invoke-DobbexGpuOptimize } -RefreshAfter })
-    $ctrl['Btn_GpuMsiMode'].Add_Click({ & $runAction 'Enabling PCIe GPU MSI Mode...' { Enable-DobbexGpuMsiMode } -RefreshAfter })
-    $ctrl['Btn_ClearShaders'].Add_Click({ & $runAction 'Cleaning GPU Shader Caches...' { Clear-DobbexShaderCache | Out-Null } })
-    $ctrl['Btn_DvrOff'].Add_Click({ & $runAction 'Enabling Game Mode & Disabling Game DVR...' { Set-DobbexGameDvrAndMode -Optimize $true } -RefreshAfter })
-    $ctrl['Btn_DvrOn'].Add_Click({  & $runAction 'Restoring Game DVR Default...' { Set-DobbexGameDvrAndMode -Optimize $false } -RefreshAfter })
-    $ctrl['Btn_HagsOn'].Add_Click({ & $runAction 'Enabling HAGS...' { Set-DobbexHags -Enable $true } -RefreshAfter })
-    $ctrl['Btn_HagsOff'].Add_Click({ & $runAction 'Disabling HAGS...' { Set-DobbexHags -Enable $false } -RefreshAfter })
-    $ctrl['Btn_MpoOff'].Add_Click({ & $runAction 'Disabling Multi-Plane Overlay (MPO)...' { Set-DobbexMpo -DisableMpo $true } })
-    $ctrl['Btn_MpoOn'].Add_Click({  & $runAction 'Restoring Multi-Plane Overlay (MPO)...' { Set-DobbexMpo -DisableMpo $false } })
-    $ctrl['Btn_NvidiaPState'].Add_Click({ & $runAction 'Applying NVIDIA Competitive P-State Lock...' { Invoke-DobbexGpuOptimize -CompetitiveNvidiaPState } -RefreshAfter })
-
-    # Page 4: RAM & Storage
-    $ctrl['Btn_RamFullOpt'].Add_Click({ & $runAction 'Optimizing RAM & Storage...' { Invoke-DobbexRamStorageOptimize } -RefreshAfter })
-    $ctrl['Btn_RamLivePurge'].Add_Click({ & $runAction 'Purging Live Standby RAM...' { Invoke-DobbexLiveRamClean | Out-Null } -RefreshAfter })
-    $ctrl['Btn_CleanTemp'].Add_Click({ & $runAction 'Cleaning Temp & Shader Caches...' { Invoke-DobbexJunkCleaner | Out-Null } -RefreshAfter })
-    $ctrl['Btn_CleanTempWU'].Add_Click({ & $runAction 'Deep Cleaning Temp + Windows Update Cache...' { Invoke-DobbexJunkCleaner -IncludeWindowsUpdateCache | Out-Null } -RefreshAfter })
-
-    # Page 5: Network & Ping
-    $ctrl['Btn_NetFullOpt'].Add_Click({ & $runAction 'Optimizing Network & Low-Ping Stack...' { Invoke-DobbexNetworkOptimize } -RefreshAfter })
-    $ctrl['Btn_PingTest'].Add_Click({ & $runAction 'Running Live Ping & Jitter Test...' { Test-DobbexGamingPing } })
-    $ctrl['Btn_NetRepair'].Add_Click({ & $runAction 'Repairing Network & Wi-Fi Stack...' { Repair-DobbexNetworkStack } -RefreshAfter })
-    $ctrl['Btn_DnsBench'].Add_Click({
-        & $runAction 'Benchmarking Gaming DNS Providers...' {
-            $res = @(Test-DobbexDnsLatency)
-            $summary = ($res | ForEach-Object { "$($_.Name): $($_.Status)" }) -join '  |  '
-            $ctrl['Net_DnsBenchResult'].Text = ("Live DNS Ping: {0}" -f $summary)
-        }
-    })
-    $ctrl['Btn_DnsCF'].Add_Click({     & $runAction 'Applying Cloudflare DNS (1.1.1.1)...' { Set-DobbexDnsProvider -Provider Cloudflare } })
-    $ctrl['Btn_DnsGoogle'].Add_Click({ & $runAction 'Applying Google DNS (8.8.8.8)...' { Set-DobbexDnsProvider -Provider Google } })
-    $ctrl['Btn_DnsQuad9'].Add_Click({  & $runAction 'Applying Quad9 DNS (9.9.9.9)...' { Set-DobbexDnsProvider -Provider Quad9 } })
-    $ctrl['Btn_DnsOpen'].Add_Click({   & $runAction 'Applying OpenDNS...' { Set-DobbexDnsProvider -Provider OpenDNS } })
-    $ctrl['Btn_DnsAuto'].Add_Click({   & $runAction 'Resetting DNS to Automatic DHCP...' { Set-DobbexDnsProvider -Provider AutoDHCP } })
-
-    # Page 6: Debloat & Input
-    $ctrl['Btn_SafeDebloat'].Add_Click({ & $runAction 'Removing Safe Windows Bloatware...' { Invoke-DobbexSafeDebloat | Out-Null } })
-    $ctrl['Btn_TelemetryOff'].Add_Click({ & $runAction 'Disabling Telemetry, Ads & Edge BG...' { Invoke-DobbexTelemetryPrivacy } -RefreshAfter })
-    $ctrl['Btn_HostsAdd'].Add_Click({ & $runAction 'Enabling Telemetry Hosts Shield...' { Add-DobbexTelemetryHosts | Out-Null } })
-    $ctrl['Btn_HostsRem'].Add_Click({ & $runAction 'Removing Telemetry Hosts Shield...' { Remove-DobbexTelemetryHosts | Out-Null } })
-    $ctrl['Btn_InputOnly'].Add_Click({ & $runAction 'Optimizing Mouse 1:1, Keyboard, USB & MMCSS...' { Invoke-DobbexInputLatency } })
-    $ctrl['Btn_InputAndVisuals'].Add_Click({ & $runAction 'Optimizing Input + Visual FPS Trim...' { Invoke-DobbexInputLatency -IncludeVisuals } })
-
-    # Page 7: Services Manager
-    $ctrl['Btn_SvcSafe'].Add_Click({ & $runAction 'Applying Safe Gaming Services Preset...' { Invoke-DobbexServicesSafePreset } -RefreshAfter })
-    $ctrl['Btn_SvcComp'].Add_Click({ & $runAction 'Applying Competitive Services Preset...' { Invoke-DobbexServicesCompetitivePreset } -RefreshAfter })
-    $ctrl['Btn_SvcRestore'].Add_Click({ & $runAction 'Restoring Default Windows 10 Services...' { Restore-DobbexDefaultServices } -RefreshAfter })
-    $ctrl['Btn_WuOff'].Add_Click({     & $runAction 'Disabling Windows Update...' { Set-DobbexFeatureToggle -Feature WindowsUpdate -Enable $false } })
-    $ctrl['Btn_WuOn'].Add_Click({      & $runAction 'Re-enabling Windows Update...' { Set-DobbexFeatureToggle -Feature WindowsUpdate -Enable $true } })
-    $ctrl['Btn_XboxOff'].Add_Click({   & $runAction 'Disabling Xbox Services...' { Set-DobbexFeatureToggle -Feature Xbox -Enable $false } })
-    $ctrl['Btn_XboxOn'].Add_Click({    & $runAction 'Re-enabling Xbox Services...' { Set-DobbexFeatureToggle -Feature Xbox -Enable $true } })
-    $ctrl['Btn_PrintOff'].Add_Click({  & $runAction 'Disabling Print Spooler...' { Set-DobbexFeatureToggle -Feature Print -Enable $false } })
-    $ctrl['Btn_PrintOn'].Add_Click({   & $runAction 'Re-enabling Print Spooler...' { Set-DobbexFeatureToggle -Feature Print -Enable $true } })
-    $ctrl['Btn_BtOff'].Add_Click({     & $runAction 'Disabling Bluetooth Services...' { Set-DobbexFeatureToggle -Feature Bluetooth -Enable $false } })
-    $ctrl['Btn_BtOn'].Add_Click({      & $runAction 'Re-enabling Bluetooth Services...' { Set-DobbexFeatureToggle -Feature Bluetooth -Enable $true } })
-    $ctrl['Btn_RdpOff'].Add_Click({    & $runAction 'Disabling Remote Access...' { Set-DobbexFeatureToggle -Feature RemoteAccess -Enable $false } })
-    $ctrl['Btn_RdpOn'].Add_Click({     & $runAction 'Re-enabling Remote Access...' { Set-DobbexFeatureToggle -Feature RemoteAccess -Enable $true } })
-    $ctrl['Btn_SearchOff'].Add_Click({ & $runAction 'Disabling Windows Search Indexing...' { Set-DobbexFeatureToggle -Feature WindowsSearch -Enable $false } })
-    $ctrl['Btn_SearchOn'].Add_Click({  & $runAction 'Re-enabling Windows Search Indexing...' { Set-DobbexFeatureToggle -Feature WindowsSearch -Enable $true } })
-
-    # Page 8: Repair & Backup
-    $ctrl['Btn_CreateRestorePt'].Add_Click({ & $runAction 'Creating System Restore Point...' { New-DobbexRestorePoint -Description 'DOBBEX_HEX_ManualRestorePoint' | Out-Null } })
-    $ctrl['Btn_RestoreBackup'].Add_Click({
-        $ans = [System.Windows.MessageBox]::Show('Restore all settings from the latest DOBBEX HEX backup snapshot?', 'DOBBEX HEX - Confirm Restore', 'YesNo', 'Question')
-        if ($ans -eq 'Yes') { & $runAction 'Restoring Last Backup...' { Restore-DobbexFromBackup | Out-Null } -RefreshAfter }
-    })
-    $ctrl['Btn_FactoryReset'].Add_Click({
-        $ans = [System.Windows.MessageBox]::Show('Reset ALL DOBBEX HEX optimizations back to safe Windows 10 Factory Defaults?', 'DOBBEX HEX - Factory Reset', 'YesNo', 'Warning')
-        if ($ans -eq 'Yes') { & $runAction 'Resetting to Windows 10 Defaults...' { Reset-DobbexWindowsDefaults } -RefreshAfter }
-    })
-    $ctrl['Btn_RunDismSfc'].Add_Click({ & $runAction 'Running DISM + SFC Windows Repair...' { Invoke-DobbexSystemRepair } })
-    $ctrl['Btn_AuditStartup'].Add_Click({ & $runAction 'Auditing Startup Programs...' { Get-DobbexStartupAudit | Out-Null } })
-    $ctrl['Btn_OpenLogs'].Add_Click({
-        Initialize-DobbexFolders
-        try { Start-Process -FilePath 'explorer.exe' -ArgumentList $Script:BaseDir } catch { }
-    })
-    $ctrl['Btn_RebootNow'].Add_Click({
-        $ans = [System.Windows.MessageBox]::Show('Restart your computer now to apply all optimizations?', 'DOBBEX HEX - Restart PC', 'YesNo', 'Question')
+    $ctrl['Btn_FooterRestart'].Add_Click({
+        $ans = [System.Windows.MessageBox]::Show('Restart Windows 10 now to activate all kernel, power, and GPU optimizations?', 'DOBBEX HEX - Restart PC', 'YesNo', 'Question')
         if ($ans -eq 'Yes') { Start-Process -FilePath 'shutdown.exe' -ArgumentList '/r /t 3' }
     })
 
-    # Initial load when window renders
+    # ------------------------------------------------------------------
+    # TWEAKS CHECKBOXES & LIVE TOGGLE SWITCHES LOGIC
+    # ------------------------------------------------------------------
+    $tweakCheckboxNames = @(
+        'Chk_RestorePoint', 'Chk_PowerPlan', 'Chk_CpuOptimize', 'Chk_CpuPriority38', 'Chk_GpuOptimize', 'Chk_GpuMsiMode',
+        'Chk_GameModeDvr', 'Chk_RamStorage', 'Chk_NetworkOptimize', 'Chk_SafeDebloat', 'Chk_TelemetryPrivacy', 'Chk_CleanShadersTemp',
+        'Chk_InputMouseKbUsb', 'Chk_VisualFpsTrim', 'Chk_MpoFix', 'Chk_BoostTop15Games', 'Chk_ServicesSafe', 'Chk_ServicesComp',
+        'Chk_HostsShield', 'Chk_NvidiaPState', 'Chk_LiveRamPurge', 'Chk_CleanWuCache', 'Chk_IdleMaintOff', 'Chk_MenuDelayZero'
+    )
+    $liveToggleNames = @(
+        'Tog_GameMode', 'Tog_DisableGameDvr', 'Tog_Hags', 'Tog_DisableMpo', 'Tog_DarkTheme', 'Tog_ShowFileExt',
+        'Tog_DisableTransparency', 'Tog_DisableBgApps', 'Tog_DisablePowerThrottle', 'Tog_DisableWinUpdate',
+        'Tog_DisableXboxSvc', 'Tog_DisablePrint', 'Tog_DisableBluetooth', 'Tog_DisableRdp', 'Tog_DisableSearch'
+    )
+
+    $updateSelectedTweakCount = {
+        $cnt = 0
+        foreach ($cn in $tweakCheckboxNames) {
+            if ($ctrl[$cn].IsChecked -eq $true) { $cnt++ }
+        }
+        $ctrl['Btn_ApplySelectedTweaks'].Content = ("Apply Selected Tweaks ({0})" -f $cnt)
+    }
+
+    foreach ($cn in $tweakCheckboxNames) {
+        $ctrl[$cn].Add_Click({ & $updateSelectedTweakCount })
+    }
+
+    # Hardware-Adaptive Smart Auto-Select (Checks exact right boxes for THIS user's PC!)
+    $applySmartSelection = {
+        foreach ($cn in $tweakCheckboxNames) { $ctrl[$cn].IsChecked = $false }
+        $baseRecommended = @(
+            'Chk_RestorePoint', 'Chk_PowerPlan', 'Chk_CpuOptimize', 'Chk_CpuPriority38',
+            'Chk_GpuOptimize', 'Chk_GpuMsiMode', 'Chk_GameModeDvr', 'Chk_RamStorage',
+            'Chk_NetworkOptimize', 'Chk_SafeDebloat', 'Chk_TelemetryPrivacy', 'Chk_CleanShadersTemp',
+            'Chk_InputMouseKbUsb', 'Chk_ServicesSafe', 'Chk_IdleMaintOff', 'Chk_MenuDelayZero', 'Chk_LiveRamPurge'
+        )
+        foreach ($cn in $baseRecommended) { $ctrl[$cn].IsChecked = $true }
+        if ($null -ne $Script:AiPlan) {
+            if ($Script:AiPlan.DisableMpo)        { $ctrl['Chk_MpoFix'].IsChecked = $true }
+            if ($Script:AiPlan.AggressiveVisuals) { $ctrl['Chk_VisualFpsTrim'].IsChecked = $true }
+        }
+        & $updateSelectedTweakCount
+    }
+
+    # Instant Live Toggle Switch Handler (Runs async in background!)
+    foreach ($tn in $liveToggleNames) {
+        $ctrl[$tn].Add_Click({
+            param($sender, $e)
+            if ($Script:SuppressToggleEvents) { return }
+            $key = [string]$sender.Tag
+            $val = ($sender.IsChecked -eq $true)
+            & $startBgJob ("Updating switch: {0}..." -f $key) {
+                param($arg)
+                Set-DobbexLiveToggle -ToggleKey $arg.Key -Enabled $arg.Val
+                $Script:ToggleStates = Get-DobbexLiveToggleStates
+                $Script:SystemProfile = Get-DobbexSystemProfile
+                $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+            }.ToString() ([PSCustomObject]@{ Key = $key; Val = $val }) {
+                param($res, $err, $a)
+                & $renderHardwareToUi
+                $ctrl['Footer_StatusText'].Text = ("Updated switch: {0}" -f $a.Key)
+            }
+        })
+    }
+
+    # Live Search Filter for Tweaks & Switches
+    $ctrl['Txt_TweakSearch'].Add_GotFocus({
+        if ($ctrl['Txt_TweakSearch'].Text -eq 'Filter tweaks...') { $ctrl['Txt_TweakSearch'].Text = '' }
+    })
+    $ctrl['Txt_TweakSearch'].Add_LostFocus({
+        if ([string]::IsNullOrWhiteSpace($ctrl['Txt_TweakSearch'].Text)) { $ctrl['Txt_TweakSearch'].Text = 'Filter tweaks...' }
+    })
+    $ctrl['Txt_TweakSearch'].Add_TextChanged({
+        $q = $ctrl['Txt_TweakSearch'].Text
+        if ($q -eq 'Filter tweaks...') { $q = '' }
+        $q = $q.Trim().ToLower()
+        foreach ($cn in ($tweakCheckboxNames + $liveToggleNames)) {
+            $lbl = ([string]$ctrl[$cn].Content).ToLower()
+            $tip = ([string]$ctrl[$cn].ToolTip).ToLower()
+            if (-not $q -or $lbl.Contains($q) -or $tip.Contains($q)) {
+                $ctrl[$cn].Visibility = [System.Windows.Visibility]::Visible
+            } else {
+                $ctrl[$cn].Visibility = [System.Windows.Visibility]::Collapsed
+            }
+        }
+    })
+
+    # ------------------------------------------------------------------
+    # DYNAMIC GAME BOOSTER VISUAL TILES (INSPIRED BY CLEAN CARD GRID)
+    # ------------------------------------------------------------------
+    $gameCatalog = @(
+        @{ Title = 'Valorant';           Exe = 'VALORANT-Win64-Shipping.exe'; Tag = 'VL';  Color = '#E11D48'; Genre = 'Tactical FPS' },
+        @{ Title = 'Fortnite';           Exe = 'FortniteClient-Win64-Shipping.exe'; Tag = 'FN'; Color = '#2563EB'; Genre = 'Battle Royale' },
+        @{ Title = 'Counter-Strike 2';   Exe = 'cs2.exe';                     Tag = 'CS2'; Color = '#D97706'; Genre = 'Tactical FPS' },
+        @{ Title = 'Apex Legends';       Exe = 'r5apex.exe';                  Tag = 'APX'; Color = '#DC2626'; Genre = 'Battle Royale' },
+        @{ Title = 'Call of Duty';       Exe = 'cod.exe';                     Tag = 'COD'; Color = '#4B5563'; Genre = 'FPS / Warzone' },
+        @{ Title = 'GTA V';              Exe = 'GTA5.exe';                    Tag = 'GTA'; Color = '#16A34A'; Genre = 'Open World' },
+        @{ Title = 'FiveM';              Exe = 'FiveM.exe';                   Tag = '5M';  Color = '#EA580C'; Genre = 'Roleplay Mod' },
+        @{ Title = 'Minecraft (Java)';   Exe = 'javaw.exe';                   Tag = 'MC';  Color = '#15803D'; Genre = 'Sandbox' },
+        @{ Title = 'Roblox';             Exe = 'RobloxPlayerBeta.exe';        Tag = 'RBX'; Color = '#52525B'; Genre = 'Platform' },
+        @{ Title = 'PUBG';               Exe = 'TslGame.exe';                 Tag = 'PBG'; Color = '#CA8A04'; Genre = 'Battle Royale' },
+        @{ Title = 'Overwatch 2';        Exe = 'Overwatch.exe';               Tag = 'OW2'; Color = '#F97316'; Genre = 'Hero Shooter' },
+        @{ Title = 'League of Legends';  Exe = 'League of Legends.exe';       Tag = 'LOL'; Color = '#0284C7'; Genre = 'MOBA' },
+        @{ Title = 'Rocket League';      Exe = 'RocketLeague.exe';            Tag = 'RL';  Color = '#3B82F6'; Genre = 'Sports' },
+        @{ Title = 'Rainbow Six Siege';  Exe = 'RainbowSix.exe';              Tag = 'R6';  Color = '#374151'; Genre = 'Tactical FPS' },
+        @{ Title = 'Dota 2';             Exe = 'dota2.exe';                   Tag = 'D2';  Color = '#B91C1C'; Genre = 'MOBA' },
+        @{ Title = 'Rust';               Exe = 'RustClient.exe';              Tag = 'RST'; Color = '#991B1B'; Genre = 'Survival' }
+    )
+
+    $gameTiles = New-Object System.Collections.Generic.List[object]
+    $gameTileStyle = $window.FindResource('GameTile')
+
+    $updateGameCount = {
+        $gCnt = 0
+        foreach ($gt in $gameTiles) { if ($gt.IsChecked -eq $true) { $gCnt++ } }
+        $ctrl['Btn_GamesApply'].Content = ("Boost Selected ({0})" -f $gCnt)
+    }
+
+    foreach ($g in $gameCatalog) {
+        $tile = New-Object System.Windows.Controls.Primitives.ToggleButton
+        $tile.Style = $gameTileStyle
+        $tile.Tag   = $g
+
+        $grid = New-Object System.Windows.Controls.Grid
+        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
+        $grid.ColumnDefinitions.Add($c0)
+        $grid.ColumnDefinitions.Add($c1)
+
+        $badge = New-Object System.Windows.Controls.Border
+        $badge.Width = 34; $badge.Height = 34
+        $badge.CornerRadius = New-Object System.Windows.CornerRadius(7)
+        $badge.Background = $bc.ConvertFrom($g.Color)
+        $badge.Margin = New-Object System.Windows.Thickness(0, 0, 11, 0)
+        $badgeTxt = New-Object System.Windows.Controls.TextBlock
+        $badgeTxt.Text = $g.Tag
+        $badgeTxt.Foreground = [System.Windows.Media.Brushes]::White
+        $badgeTxt.FontWeight = [System.Windows.FontWeights]::Bold
+        $badgeTxt.FontSize = 11.5
+        $badgeTxt.HorizontalAlignment = 'Center'
+        $badgeTxt.VerticalAlignment = 'Center'
+        $badge.Child = $badgeTxt
+        [System.Windows.Controls.Grid]::SetColumn($badge, 0)
+
+        $sp = New-Object System.Windows.Controls.StackPanel
+        $sp.VerticalAlignment = 'Center'
+        $tTitle = New-Object System.Windows.Controls.TextBlock
+        $tTitle.Text = $g.Title
+        $tTitle.Foreground = $bc.ConvertFrom('#F3F4F6')
+        $tTitle.FontSize = 13
+        $tTitle.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $tSub = New-Object System.Windows.Controls.TextBlock
+        $tSub.Text = $g.Genre
+        $tSub.Foreground = $bc.ConvertFrom('#9CA3AF')
+        $tSub.FontSize = 11
+        $sp.Children.Add($tTitle) | Out-Null
+        $sp.Children.Add($tSub) | Out-Null
+        [System.Windows.Controls.Grid]::SetColumn($sp, 1)
+
+        $grid.Children.Add($badge) | Out-Null
+        $grid.Children.Add($sp) | Out-Null
+        $tile.Content = $grid
+        $tile.ToolTip = ("Executable: {0}" -f $g.Exe)
+        $tile.Add_Click({ & $updateGameCount })
+
+        $ctrl['Games_WrapPanel'].Children.Add($tile) | Out-Null
+        $gameTiles.Add($tile)
+    }
+
+    $ctrl['Txt_GameSearch'].Add_GotFocus({
+        if ($ctrl['Txt_GameSearch'].Text -eq 'Search games...') { $ctrl['Txt_GameSearch'].Text = '' }
+    })
+    $ctrl['Txt_GameSearch'].Add_LostFocus({
+        if ([string]::IsNullOrWhiteSpace($ctrl['Txt_GameSearch'].Text)) { $ctrl['Txt_GameSearch'].Text = 'Search games...' }
+    })
+    $ctrl['Txt_GameSearch'].Add_TextChanged({
+        $q = $ctrl['Txt_GameSearch'].Text
+        if ($q -eq 'Search games...') { $q = '' }
+        $q = $q.Trim().ToLower()
+        foreach ($gt in $gameTiles) {
+            $info = $gt.Tag
+            if (-not $q -or $info.Title.ToLower().Contains($q) -or $info.Genre.ToLower().Contains($q) -or $info.Exe.ToLower().Contains($q)) {
+                $gt.Visibility = [System.Windows.Visibility]::Visible
+            } else {
+                $gt.Visibility = [System.Windows.Visibility]::Collapsed
+            }
+        }
+    })
+    $ctrl['Txt_CustomExe'].Add_GotFocus({
+        if ($ctrl['Txt_CustomExe'].Text -eq 'MyGame.exe') { $ctrl['Txt_CustomExe'].Text = '' }
+    })
+
+    # ------------------------------------------------------------------
+    # RENDER HARDWARE PROFILE, AI PLAN & LIVE TOGGLES TO UI
+    # ------------------------------------------------------------------
+    $renderHardwareToUi = {
+        $prof = $Script:SystemProfile
+        $ai   = $Script:AiPlan
+        if ($null -eq $prof -or $null -eq $ai) { return }
+
+        $osShort = if ($prof.IsWin11) { "Win11 Build $($prof.OsBuild)" } else { "Win10 $($prof.OsDisplayVersion) (Build $($prof.OsBuild))" }
+        $ctrl['Hdr_OsText'].Text = $osShort
+        $ctrl['Ov_SubLine'].Text = ("{0} ({1})  |  {2}  |  {3} GB RAM  |  {4}  |  {5}" -f $prof.Cpu.DisplayName, $prof.Cpu.GenLabel, $prof.PrimaryGpu.Name, $prof.RamTotalGB, $prof.DiskType, $prof.FormFactor)
+
+        $cpuMeta = "{0} | {1}C/{2}T | {3}" -f $prof.Cpu.GenLabel, $prof.Cpu.Cores, $prof.Cpu.Threads, $prof.FormFactor
+        if ($prof.Cpu.IsHybrid) { $cpuMeta += ' | Hybrid P+E' }
+        if ($prof.Cpu.IsX3D)    { $cpuMeta += ' | X3D V-Cache' }
+        $ctrl['Card_CpuName'].Text = $prof.Cpu.DisplayName
+        $ctrl['Card_CpuMeta'].Text = $cpuMeta
+
+        $gpuMeta = "{0} | {1} GB VRAM | MSI: {2}" -f $prof.PrimaryGpu.Vendor, $prof.PrimaryGpu.VramGB, $(if ($prof.PrimaryGpu.MsiEnabled) { 'ON' } else { 'OFF' })
+        if ($prof.IsHybridGpu) { $gpuMeta += ' | Dual-GPU' }
+        $ctrl['Card_GpuName'].Text = $prof.PrimaryGpu.Name
+        $ctrl['Card_GpuMeta'].Text = $gpuMeta
+
+        $ramSpd = if ($prof.RamSpeedMhz -gt 0) { " @ $($prof.RamSpeedMhz) MHz" } else { '' }
+        $ctrl['Card_RamName'].Text  = ("{0} GB{1} ({2} MB Free)" -f $prof.RamTotalGB, $ramSpd, $prof.RamFreeMB)
+        $ctrl['Card_DiskMeta'].Text = ("{0} ({1} GB Free) | MemComp: {2}" -f $prof.DiskType, $prof.DiskFreeGB, $(if ($prof.MemoryCompression) { 'ON' } else { 'OFF' }))
+
+        $ctrl['Card_NetName'].Text = ("{0} ({1})" -f $prof.NetworkType, $prof.NetworkName)
+        $ctrl['Card_OsMeta'].Text  = ("Plan: {0} | DVR: {1}" -f $prof.ActivePowerPlanName, $(if ($prof.GameDvrEnabled) { 'ON' } else { 'OFF' }))
+
+        $ctrl['Ov_ProfileTitle'].Text = $ai.ProfileTitle
+        $ctrl['Ov_ProfileBadge'].Text = $ai.ProfileBadge
+        $ctrl['Ov_ScoreText'].Text    = ("{0} / 100" -f $ai.HealthScore)
+        $ctrl['Ov_ScoreBar'].Value    = $ai.HealthScore
+
+        $ctrl['Tools_RamLine'].Text = ("Installed: {0} GB ({1} MB Free) | Memory Compression: {2} | OS Disk: {3}" -f $prof.RamTotalGB, $prof.RamFreeMB, $(if ($prof.MemoryCompression) { 'ON' } else { 'OFF' }), $prof.DiskType)
+
+        $sb = New-Object System.Text.StringBuilder
+        if ($prof.IsWin11) {
+            [void]$sb.AppendLine('[NOTE] Windows 11 detected. This utility is built for Windows 10; proceed safely or wait for Win11 edition.')
+            [void]$sb.AppendLine('')
+        }
+        if ($ai.Bottlenecks.Count -gt 0) {
+            [void]$sb.AppendLine(("Detected Bottlenecks ({0}):" -f $ai.Bottlenecks.Count))
+            foreach ($b in $ai.Bottlenecks) { [void]$sb.AppendLine(("  - {0}" -f $b)) }
+        } else {
+            [void]$sb.AppendLine('No major gaming bottlenecks detected. System is well tuned.')
+        }
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('Recommended Profile Plan for Your Hardware:')
+        foreach ($act in $ai.Actions) {
+            [void]$sb.AppendLine(("  [{0}] {1}" -f $act.Category, $act.Decision))
+            [void]$sb.AppendLine(("      {0}" -f $act.Reason))
+        }
+        $ctrl['Ov_ReportBox'].Text = $sb.ToString()
+
+        # Sync Live Toggle Switches without triggering Click events
+        if ($null -ne $Script:ToggleStates) {
+            $Script:SuppressToggleEvents = $true
+            try {
+                $ts = $Script:ToggleStates
+                $ctrl['Tog_GameMode'].IsChecked             = [bool]$ts.GameMode
+                $ctrl['Tog_DisableGameDvr'].IsChecked       = [bool]$ts.DisableGameDvr
+                $ctrl['Tog_Hags'].IsChecked                 = [bool]$ts.Hags
+                $ctrl['Tog_DisableMpo'].IsChecked           = [bool]$ts.DisableMpo
+                $ctrl['Tog_DarkTheme'].IsChecked            = [bool]$ts.DarkTheme
+                $ctrl['Tog_ShowFileExt'].IsChecked          = [bool]$ts.ShowFileExt
+                $ctrl['Tog_DisableTransparency'].IsChecked  = [bool]$ts.DisableTransparency
+                $ctrl['Tog_DisableBgApps'].IsChecked        = [bool]$ts.DisableBgApps
+                $ctrl['Tog_DisablePowerThrottle'].IsChecked = [bool]$ts.DisablePowerThrottle
+                $ctrl['Tog_DisableWinUpdate'].IsChecked     = [bool]$ts.DisableWinUpdate
+                $ctrl['Tog_DisableXboxSvc'].IsChecked       = [bool]$ts.DisableXboxSvc
+                $ctrl['Tog_DisablePrint'].IsChecked         = [bool]$ts.DisablePrint
+                $ctrl['Tog_DisableBluetooth'].IsChecked     = [bool]$ts.DisableBluetooth
+                $ctrl['Tog_DisableRdp'].IsChecked           = [bool]$ts.DisableRdp
+                $ctrl['Tog_DisableSearch'].IsChecked        = [bool]$ts.DisableSearch
+            } finally {
+                $Script:SuppressToggleEvents = $false
+            }
+        }
+
+        # Refresh Backup Snapshots List
+        $bks = @(Get-DobbexBackupsList)
+        if ($bks.Count -gt 0) {
+            $bkLines = $bks | ForEach-Object { "{0}   ({1} KB)   {2}" -f $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), [Math]::Round($_.Length / 1KB, 1), $_.Name }
+            $ctrl['Bk_ListBox'].Text = ($bkLines -join "`r`n")
+        } else {
+            $ctrl['Bk_ListBox'].Text = 'No backup snapshots saved yet. DOBBEX HEX creates a snapshot automatically before making any changes.'
+        }
+    }
+
+    $triggerAsyncScan = {
+        & $startBgJob 'Scanning system hardware & live Windows 10 toggles...' {
+            param($arg)
+            $p = Get-DobbexSystemProfile
+            $a = Invoke-DobbexAiAnalysis -Profile $p
+            $t = Get-DobbexLiveToggleStates
+            Set-DobbexProgress -Percent 100 -Status ("Ready | Profile: {0} | Score: {1}/100" -f $a.ProfileBadge, $a.HealthScore)
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+        }
+    }
+
+    # ------------------------------------------------------------------
+    # BUTTON CLICK WIRING (ALL NON-BLOCKING ASYNC!)
+    # ------------------------------------------------------------------
+    $ctrl['Btn_RailRescan'].Add_Click({ & $triggerAsyncScan })
+
+    # Overview Actions
+    $ctrl['Btn_OvAutoSelect'].Add_Click({
+        & $applySmartSelection
+        & $switchPage 'Page_Tweaks'
+        $ctrl['Footer_StatusText'].Text = 'Smart tweaks selected for your exact PC. Review and click Apply Selected Tweaks.'
+    })
+
+    $ctrl['Btn_OvQuickOptimize'].Add_Click({
+        $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+        & $startBgJob 'Running 1-Click Smart PC Optimization...' {
+            param($arg)
+            $r = Invoke-DobbexAiAutoOptimize
+            $Script:ToggleStates = Get-DobbexLiveToggleStates
+            return $r
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+            if ($null -ne $res -and -not $err) {
+                [System.Windows.MessageBox]::Show(
+                    ("DOBBEX HEX Optimization Complete!`r`n`r`nGaming Score: {0}/100 -> {1}/100`r`nWi-Fi, Defender, Store, Xbox & Anti-Cheats remained protected.`r`n`r`nRestart your PC to activate all kernel, power & GPU gains." -f $res.ScoreBefore, $res.ScoreAfter),
+                    'DOBBEX HEX - Done', 'OK', 'Information'
+                ) | Out-Null
+            }
+        }
+    })
+
+    $ctrl['Btn_QuickRamPurge'].Add_Click({
+        & $startBgJob 'Purging standby RAM...' {
+            param($arg)
+            $freed = Invoke-DobbexLiveRamClean
+            $Script:SystemProfile = Get-DobbexSystemProfile
+            $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+            return $freed
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = ("Standby RAM purged (~{0} MB freed)." -f $res)
+        }
+    })
+    $ctrl['Btn_QuickCleanCache'].Add_Click({
+        & $startBgJob 'Cleaning temp files & GPU shader caches...' {
+            param($arg)
+            return (Invoke-DobbexJunkCleaner)
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = ("Cleanup finished ({0} MB reclaimed)." -f $res)
+        }
+    })
+    $ctrl['Btn_QuickDnsBench'].Add_Click({
+        & $switchPage 'Page_Network'
+        $ctrl['Btn_NetDnsBench'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+    })
+    $ctrl['Btn_QuickRestorePt'].Add_Click({
+        & $startBgJob 'Creating System Restore Point...' {
+            param($arg)
+            return (New-DobbexRestorePoint -Description 'DOBBEX_HEX_QuickRestorePoint')
+        }.ToString() $null {
+            param($res, $err)
+            $ctrl['Footer_StatusText'].Text = if ($res) { 'System Restore Point created.' } else { 'Restore Point finished with warnings (check Activity Log).' }
+        }
+    })
+
+    # Tweaks Page Actions
+    $ctrl['Btn_SmartSelectTweaks'].Add_Click({
+        & $applySmartSelection
+        $ctrl['Footer_StatusText'].Text = 'Recommended tweaks auto-selected for your hardware.'
+    })
+    $ctrl['Btn_ClearTweaks'].Add_Click({
+        foreach ($cn in $tweakCheckboxNames) { $ctrl[$cn].IsChecked = $false }
+        & $updateSelectedTweakCount
+    })
+    $ctrl['Btn_ApplySelectedTweaks'].Add_Click({
+        $selected = New-Object System.Collections.Generic.List[string]
+        foreach ($cn in $tweakCheckboxNames) {
+            if ($ctrl[$cn].IsChecked -eq $true) { $selected.Add([string]$ctrl[$cn].Tag) }
+        }
+        if ($selected.Count -eq 0) {
+            $ctrl['Footer_StatusText'].Text = 'Select at least one tweak (or click Smart Auto-Select).'
+            return
+        }
+        $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+        & $startBgJob ("Applying {0} selected tweak(s)..." -f $selected.Count) {
+            param($keys)
+            Invoke-DobbexSelectedTweaks -SelectedKeys $keys
+        }.ToString() (@($selected)) {
+            param($res, $err)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = ("Tweaks complete. Health Score: {0}/100 (Restart recommended)" -f $Script:AiPlan.HealthScore)
+        }
+    })
+    $ctrl['Btn_UndoTweaks'].Add_Click({
+        $ans = [System.Windows.MessageBox]::Show('Restore your settings from the latest DOBBEX HEX backup snapshot?', 'DOBBEX HEX - Restore Backup', 'YesNo', 'Question')
+        if ($ans -eq 'Yes') {
+            $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+            & $startBgJob 'Restoring latest backup snapshot...' {
+                param($arg)
+                Restore-DobbexFromBackup | Out-Null
+                $Script:SystemProfile = Get-DobbexSystemProfile
+                $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+                $Script:ToggleStates = Get-DobbexLiveToggleStates
+            }.ToString() $null {
+                param($res, $err)
+                & $renderHardwareToUi
+                $ctrl['Footer_StatusText'].Text = 'Backup restored. Restart PC to finalize.'
+            }
+        }
+    })
+
+    # Game Booster Actions
+    $ctrl['Btn_GamesSelectAll'].Add_Click({
+        foreach ($gt in $gameTiles) { if ($gt.Visibility -eq [System.Windows.Visibility]::Visible) { $gt.IsChecked = $true } }
+        & $updateGameCount
+    })
+    $ctrl['Btn_GamesClear'].Add_Click({
+        foreach ($gt in $gameTiles) { $gt.IsChecked = $false }
+        & $updateGameCount
+    })
+    $ctrl['Btn_GamesApply'].Add_Click({
+        $exes = New-Object System.Collections.Generic.List[string]
+        foreach ($gt in $gameTiles) {
+            if ($gt.IsChecked -eq $true) { $exes.Add([string]$gt.Tag.Exe) }
+        }
+        if ($exes.Count -eq 0) {
+            $ctrl['Footer_StatusText'].Text = 'Click one or more game cards to select them first.'
+            return
+        }
+        & $startBgJob ("Boosting priority for {0} game(s)..." -f $exes.Count) {
+            param($list)
+            Set-DobbexGamePriorities -Executables $list
+        }.ToString() (@($exes)) {
+            param($res, $err, $a)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = ("Applied safe HIGH CPU & I/O priority to {0} selected game(s)." -f @($a).Count)
+        }
+    })
+    $ctrl['Btn_GamesRevertAll'].Add_Click({
+        $allExes = @($gameCatalog | ForEach-Object { $_.Exe })
+        & $startBgJob 'Reverting all game priorities...' {
+            param($list)
+            Set-DobbexGamePriorities -Executables $list -Revert
+        }.ToString() $allExes {
+            param($res, $err)
+            foreach ($gt in $gameTiles) { $gt.IsChecked = $false }
+            & $updateGameCount
+            $ctrl['Footer_StatusText'].Text = 'All game process priorities reverted to default.'
+        }
+    })
+    $ctrl['Btn_BoostCustomExe'].Add_Click({
+        $exe = $ctrl['Txt_CustomExe'].Text.Trim()
+        if (-not $exe -or $exe -eq 'MyGame.exe') {
+            $ctrl['Footer_StatusText'].Text = 'Enter a game executable name (e.g. cs2.exe).'
+            return
+        }
+        & $startBgJob ("Boosting custom game: {0}..." -f $exe) {
+            param($name)
+            Set-DobbexGamePriorities -Executables @($name)
+        }.ToString() $exe {
+            param($res, $err, $a)
+            $ctrl['Footer_StatusText'].Text = ("Applied HIGH priority to {0}." -f $a)
+        }
+    })
+
+    # Network & DNS Page Actions
+    $ctrl['Btn_NetOptimize'].Add_Click({
+        & $startBgJob 'Optimizing TCP/IP, Nagle & NIC power flags (Wi-Fi Safe)...' {
+            param($arg)
+            Invoke-DobbexNetworkOptimize
+            $Script:SystemProfile = Get-DobbexSystemProfile
+            $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = 'Network stack optimized (Wi-Fi 100% protected).'
+        }
+    })
+    $ctrl['Btn_NetPingTest'].Add_Click({
+        $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+        & $startBgJob 'Running 8-packet live ping & jitter test...' {
+            param($arg)
+            Test-DobbexGamingPing
+        }.ToString() $null {
+            param($res, $err)
+            $ctrl['Footer_StatusText'].Text = 'Ping & jitter test complete (see Activity Log).'
+        }
+    })
+    $ctrl['Btn_NetRepair'].Add_Click({
+        & $startBgJob 'Flushing DNS, resetting Winsock & verifying Wi-Fi services...' {
+            param($arg)
+            Repair-DobbexNetworkStack
+        }.ToString() $null {
+            param($res, $err)
+            $ctrl['Footer_StatusText'].Text = 'Network & Wi-Fi stack repaired cleanly.'
+        }
+    })
+    $ctrl['Btn_NetDnsBench'].Add_Click({
+        & $startBgJob 'Benchmarking gaming DNS servers...' {
+            param($arg)
+            return @(Test-DobbexDnsLatency)
+        }.ToString() $null {
+            param($res, $err)
+            if ($null -ne $res) {
+                $best = $null
+                foreach ($r in @($res)) {
+                    $pingCtrl = "DnsPing_$($r.Name)"
+                    if ($ctrl.ContainsKey($pingCtrl) -and $null -ne $ctrl[$pingCtrl]) {
+                        $ctrl[$pingCtrl].Text = $r.Status
+                    }
+                    if ($null -eq $best -and $r.AvgMs -lt 999) { $best = $r }
+                }
+                if ($null -ne $best) {
+                    $ctrl['Net_BenchSummary'].Text = ("Fastest DNS for your connection: {0} ({1}) at {2} ms. Click its card below to apply." -f $best.Name, $best.Primary, $best.AvgMs)
+                }
+            }
+            $ctrl['Footer_StatusText'].Text = 'DNS latency benchmark finished.'
+        }
+    })
+
+    $dnsButtons = @(
+        @{ Btn = 'Btn_DnsCard_Cloudflare'; Prov = 'Cloudflare' },
+        @{ Btn = 'Btn_DnsCard_Google';     Prov = 'Google' },
+        @{ Btn = 'Btn_DnsCard_Quad9';      Prov = 'Quad9' },
+        @{ Btn = 'Btn_DnsCard_OpenDNS';    Prov = 'OpenDNS' },
+        @{ Btn = 'Btn_DnsCard_AdGuard';    Prov = 'AdGuard' },
+        @{ Btn = 'Btn_DnsCard_AutoDHCP';   Prov = 'AutoDHCP' }
+    )
+    foreach ($db in $dnsButtons) {
+        $b = $ctrl[$db.Btn]
+        $b.Tag = $db.Prov
+        $b.Add_Click({
+            param($sender, $e)
+            $prov = [string]$sender.Tag
+            & $startBgJob ("Switching DNS to {0}..." -f $prov) {
+                param($p)
+                Set-DobbexDnsProvider -Provider $p
+            }.ToString() $prov {
+                param($res, $err, $a)
+                $ctrl['Footer_StatusText'].Text = ("DNS switched to {0}." -f $a)
+            }
+        })
+    }
+
+    # Cleaner & Tools Page Actions
+    $ctrl['Btn_ToolRamPurge'].Add_Click({ $ctrl['Btn_QuickRamPurge'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
+    $ctrl['Btn_ToolCleanTemp'].Add_Click({ $ctrl['Btn_QuickCleanCache'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
+    $ctrl['Btn_ToolCleanAll'].Add_Click({
+        & $startBgJob 'Running Deep Clean (+ Windows Update Cache)...' {
+            param($arg)
+            return (Invoke-DobbexJunkCleaner -IncludeWindowsUpdateCache)
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = ("Deep clean finished ({0} MB freed)." -f $res)
+        }
+    })
+
+    foreach ($pv in @(@{B='Btn_Prio38'; V=38}, @{B='Btn_Prio42'; V=42}, @{B='Btn_Prio26'; V=26}, @{B='Btn_Prio2'; V=2})) {
+        $pb = $ctrl[$pv.B]
+        $pb.Tag = $pv.V
+        $pb.Add_Click({
+            param($sender, $e)
+            $val = [int]$sender.Tag
+            & $startBgJob ("Setting Win32PrioritySeparation = {0}..." -f $val) {
+                param($v)
+                Set-DobbexWin32Priority -Value $v
+                $Script:SystemProfile = Get-DobbexSystemProfile
+                $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+            }.ToString() $val {
+                param($res, $err, $a)
+                & $renderHardwareToUi
+                $ctrl['Footer_StatusText'].Text = ("Win32PrioritySeparation set to {0}." -f $a)
+            }
+        })
+    }
+
+    $ctrl['Btn_ToolDismSfc'].Add_Click({
+        $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+        & $startBgJob 'Running DISM + SFC Windows 10 Repair (takes 3-8 mins)...' {
+            param($arg)
+            Invoke-DobbexSystemRepair
+        }.ToString() $null {
+            param($res, $err)
+            $ctrl['Footer_StatusText'].Text = 'DISM & SFC Windows Integrity Repair completed.'
+        }
+    })
+    $ctrl['Btn_ToolStartup'].Add_Click({
+        $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+        & $startBgJob 'Auditing Windows startup programs...' {
+            param($arg)
+            Get-DobbexStartupAudit | Out-Null
+        }.ToString() $null {
+            param($res, $err)
+            $ctrl['Footer_StatusText'].Text = 'Startup audit complete (see Activity Log).'
+        }
+    })
+    $ctrl['Btn_ToolRemoveHosts'].Add_Click({
+        & $startBgJob 'Removing DOBBEX HEX telemetry hosts block...' {
+            param($arg)
+            Remove-DobbexTelemetryHosts | Out-Null
+        }.ToString() $null {
+            param($res, $err)
+            $ctrl['Footer_StatusText'].Text = 'Telemetry hosts block removed.'
+        }
+    })
+    $ctrl['Btn_ToolRestoreSvcs'].Add_Click({
+        & $startBgJob 'Restoring default Windows 10 services...' {
+            param($arg)
+            Restore-DobbexDefaultServices
+            $Script:ToggleStates = Get-DobbexLiveToggleStates
+        }.ToString() $null {
+            param($res, $err)
+            & $renderHardwareToUi
+            $ctrl['Footer_StatusText'].Text = 'Windows 10 services restored to defaults.'
+        }
+    })
+
+    # Backup & Restore Page Actions
+    $ctrl['Btn_BkCreateRp'].Add_Click({ $ctrl['Btn_QuickRestorePt'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
+    $ctrl['Btn_BkRestoreLatest'].Add_Click({ $ctrl['Btn_UndoTweaks'].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
+    $ctrl['Btn_BkOpenFolder'].Add_Click({
+        Initialize-DobbexFolders
+        try { Start-Process -FilePath 'explorer.exe' -ArgumentList $Script:BaseDir } catch { }
+    })
+    $ctrl['Btn_BkFactoryReset'].Add_Click({
+        $ans = [System.Windows.MessageBox]::Show('Reset ALL DOBBEX HEX tweaks back to safe Windows 10 Factory Defaults?', 'DOBBEX HEX - Factory Reset', 'YesNo', 'Warning')
+        if ($ans -eq 'Yes') {
+            $ctrl['LogDrawer'].Visibility = [System.Windows.Visibility]::Visible
+            & $startBgJob 'Resetting to Windows 10 Factory Defaults...' {
+                param($arg)
+                Reset-DobbexWindowsDefaults
+                $Script:SystemProfile = Get-DobbexSystemProfile
+                $Script:AiPlan = Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile
+                $Script:ToggleStates = Get-DobbexLiveToggleStates
+            }.ToString() $null {
+                param($res, $err)
+                & $renderHardwareToUi
+                $ctrl['Footer_StatusText'].Text = 'Factory defaults restored. Please restart your PC.'
+            }
+        }
+    })
+
+    # Launch instantly (< 200ms) and trigger non-blocking hardware scan right after paint
     $window.Add_ContentRendered({
-        & $switchTab 'Page_Dashboard'
-        Write-DobbexLog ("DOBBEX HEX v{0} launched ({1}) - Wi-Fi Protection Shield ACTIVE." -f $Script:AppVersion, $Script:AppWebsite) 'AI'
-        & $refreshDashboard
-        Set-DobbexProgress -Percent 100 -Status 'Hardware scan complete. Ready to optimize.'
+        & $switchPage 'Page_Overview'
+        & $appendLogUi ("[{0}] [INFO] DOBBEX HEX v{1} initialized ({2}) - Wi-Fi Safe Mode Active." -f (Get-Date -Format 'HH:mm:ss'), $Script:AppVersion, $Script:AppWebsite)
+        & $triggerAsyncScan
     })
 
     [void]$window.ShowDialog()
-    $Script:UiLogCallback  = $null
-    $Script:UiProgCallback = $null
-    $Script:UiPumpCallback = $null
     return $true
 }
 
 # ==============================================================================
-# SECTION 7: NEON CYBER-HEX CONSOLE TUI FALLBACK (-CLI)
+# SECTION 7: REFINED CONSOLE TUI FALLBACK (-CLI)
 # ==============================================================================
 
 function Show-DobbexCliHeader {
     Clear-Host
     try { $Host.UI.RawUI.WindowTitle = ("{0} v{1} | {2}" -f $Script:AppName, $Script:AppVersion, $Script:AppWebsite) } catch { }
     Write-Host ''
-    Write-Host '   ____   ___  ____  ____  _______  __   _   _ _______  __' -ForegroundColor Cyan
-    Write-Host '  |  _ \ / _ \| __ )| __ )| ____\ \/ /  | | | | ____\ \/ /' -ForegroundColor Cyan
-    Write-Host '  | | | | | | |  _ \|  _ \|  _|  \  /   | |_| |  _|  \  / ' -ForegroundColor Magenta
-    Write-Host '  | |_| | |_| | |_) | |_) | |___ /  \   |  _  | |___ /  \ ' -ForegroundColor Magenta
-    Write-Host '  |____/ \___/|____/|____/|_____/_/\_\  |_| |_|_____/_/\_\' -ForegroundColor Cyan
+    Write-Host '   ____   ___  ____  ____  _______  __   _   _ _______  __' -ForegroundColor White
+    Write-Host '  |  _ \ / _ \| __ )| __ )| ____\ \/ /  | | | | ____\ \/ /' -ForegroundColor Gray
+    Write-Host '  | | | | | | |  _ \|  _ \|  _|  \  /   | |_| |  _|  \  / ' -ForegroundColor Cyan
+    Write-Host '  | |_| | |_| | |_) | |_) | |___ /  \   |  _  | |___ /  \ ' -ForegroundColor Gray
+    Write-Host '  |____/ \___/|____/|____/|_____/_/\_\  |_| |_|_____/_/\_\' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host ("  {0}  |  v{1}  |  {2}" -f $Script:AppSubtitle, $Script:AppVersion, $Script:AppWebsite) -ForegroundColor White
-    Write-Host '  ========================================================================' -ForegroundColor DarkCyan
+    Write-Host '  ------------------------------------------------------------------------' -ForegroundColor DarkGray
 
     if ($null -ne $Script:SystemProfile -and $null -ne $Script:AiPlan) {
         $p = $Script:SystemProfile
         $a = $Script:AiPlan
-        Write-Host ("  CPU   : {0} ({1}, {2}C/{3}T, {4})" -f $p.Cpu.DisplayName, $p.Cpu.GenLabel, $p.Cpu.Cores, $p.Cpu.Threads, $p.FormFactor) -ForegroundColor Cyan
-        Write-Host ("  GPU   : {0} ({1} GB VRAM | MSI: {2} | HAGS: {3})" -f $p.PrimaryGpu.Name, $p.PrimaryGpu.VramGB, $(if ($p.PrimaryGpu.MsiEnabled) { 'ON' } else { 'OFF' }), $(if ($p.HagsEnabled) { 'ON' } else { 'OFF' })) -ForegroundColor Magenta
-        Write-Host ("  RAM   : {0} GB ({1} MB Free) | Disk: {2} ({3} GB Free)" -f $p.RamTotalGB, $p.RamFreeMB, $p.DiskType, $p.DiskFreeGB) -ForegroundColor White
-        Write-Host ("  NET   : {0} ({1})  [WI-FI PROTECTED]" -f $p.NetworkType, $p.NetworkName) -ForegroundColor Green
-        Write-Host ("  AI    : [{0}] {1}  |  HEALTH SCORE: {2}/100" -f $a.ProfileBadge, $a.ProfileTitle, $a.HealthScore) -ForegroundColor Yellow
-        Write-Host '  ========================================================================' -ForegroundColor DarkCyan
+        Write-Host ("  CPU   : {0} ({1}, {2}C/{3}T, {4})" -f $p.Cpu.DisplayName, $p.Cpu.GenLabel, $p.Cpu.Cores, $p.Cpu.Threads, $p.FormFactor) -ForegroundColor Gray
+        Write-Host ("  GPU   : {0} ({1} GB VRAM | MSI: {2} | HAGS: {3})" -f $p.PrimaryGpu.Name, $p.PrimaryGpu.VramGB, $(if ($p.PrimaryGpu.MsiEnabled) { 'ON' } else { 'OFF' }), $(if ($p.HagsEnabled) { 'ON' } else { 'OFF' })) -ForegroundColor Gray
+        Write-Host ("  RAM   : {0} GB ({1} MB Free) | Disk: {2} ({3} GB Free)" -f $p.RamTotalGB, $p.RamFreeMB, $p.DiskType, $p.DiskFreeGB) -ForegroundColor Gray
+        Write-Host ("  NET   : {0} ({1})  [Wi-Fi Safe]" -f $p.NetworkType, $p.NetworkName) -ForegroundColor Green
+        Write-Host ("  SCORE : {0}/100  |  Profile: [{1}] {2}" -f $a.HealthScore, $a.ProfileBadge, $a.ProfileTitle) -ForegroundColor Cyan
+        Write-Host '  ------------------------------------------------------------------------' -ForegroundColor DarkGray
     }
     Write-Host ''
 }
@@ -3756,75 +4991,63 @@ function Start-DobbexConsoleTui {
 
     while ($true) {
         Show-DobbexCliHeader
-        Write-Host '  +----------------------------------------------------------------------+' -ForegroundColor DarkCyan
-        Write-Host '  |  [1]  1-CLICK AI AUTO-OPTIMIZE (RECOMMENDED - HARDWARE ADAPTIVE)     |' -ForegroundColor Green
-        Write-Host '  |  [2]  View Full AI Diagnosis & Bottleneck Report                     |' -ForegroundColor Cyan
-        Write-Host '  +----------------------------------------------------------------------+' -ForegroundColor DarkCyan
-        Write-Host '  |  [3]  CPU, Power Plan & Game Process Priority Booster                |' -ForegroundColor White
-        Write-Host '  |  [4]  GPU, DirectX, MSI Mode, HAGS, MPO & Shader Cache Cleaner       |' -ForegroundColor White
-        Write-Host '  |  [5]  RAM, Storage, Live RAM Purge & Deep Junk Cleaner               |' -ForegroundColor White
-        Write-Host '  |  [6]  Network, Low-Ping & DNS Benchmark (Wi-Fi Protected)            |' -ForegroundColor White
-        Write-Host '  |  [7]  Safe System Debloat, Privacy & Raw Input Latency               |' -ForegroundColor White
-        Write-Host '  |  [8]  Smart Services Manager (Presets & Feature Toggles)             |' -ForegroundColor White
-        Write-Host '  |  [9]  Repair, Diagnostics, Restore Point & Full Undo/Reset           |' -ForegroundColor Yellow
-        Write-Host '  +----------------------------------------------------------------------+' -ForegroundColor DarkCyan
-        Write-Host '  |  [R]  Re-Scan PC Hardware           [0]  Exit DOBBEX HEX             |' -ForegroundColor Gray
-        Write-Host '  +----------------------------------------------------------------------+' -ForegroundColor DarkCyan
+        Write-Host '  [1]  1-Click Smart Auto-Optimize (Hardware-Adaptive & Safe)' -ForegroundColor Cyan
+        Write-Host '  [2]  View Hardware Diagnosis & Bottleneck Report' -ForegroundColor White
+        Write-Host '  [3]  CPU, Power Plan & Game Priority Booster' -ForegroundColor White
+        Write-Host '  [4]  GPU, DirectX, MSI Mode, HAGS, MPO & Shader Cache' -ForegroundColor White
+        Write-Host '  [5]  RAM, Storage, Live RAM Purge & Deep Junk Cleaner' -ForegroundColor White
+        Write-Host '  [6]  Network, Low-Ping & DNS Benchmark (Wi-Fi Safe)' -ForegroundColor White
+        Write-Host '  [7]  Safe Debloat, Telemetry Shield & Raw Input Latency' -ForegroundColor White
+        Write-Host '  [8]  Smart Services Manager & Feature Toggles' -ForegroundColor White
+        Write-Host '  [9]  Repair, Startup Audit, Restore Point & Full Undo/Reset' -ForegroundColor Yellow
+        Write-Host '  [R]  Re-Scan Hardware          [0]  Exit' -ForegroundColor DarkGray
         Write-Host ''
 
-        $sel = (Read-Host '  DOBBEX HEX > Select Option').Trim().ToUpper()
+        $sel = (Read-Host '  DOBBEX HEX > Select').Trim().ToUpper()
 
         switch ($sel) {
-            '1' {
-                Show-DobbexCliHeader
-                Invoke-DobbexAiAutoOptimize | Out-Null
-                Pause-DobbexCli
-            }
+            '1' { Show-DobbexCliHeader; Invoke-DobbexAiAutoOptimize | Out-Null; Pause-DobbexCli }
             '2' {
                 Show-DobbexCliHeader
-                Write-Host '  --- DETECTED BOTTLENECKS ---' -ForegroundColor Yellow
-                foreach ($b in $Script:AiPlan.Bottlenecks) { Write-Host ("  [!] {0}" -f $b) -ForegroundColor Yellow }
+                Write-Host '  --- Bottlenecks ---' -ForegroundColor Yellow
+                foreach ($b in $Script:AiPlan.Bottlenecks) { Write-Host ("  - {0}" -f $b) -ForegroundColor Yellow }
                 Write-Host ''
-                Write-Host '  --- AI TAILORED DECISIONS ---' -ForegroundColor Cyan
+                Write-Host '  --- Tailored Plan ---' -ForegroundColor Cyan
                 foreach ($act in $Script:AiPlan.Actions) {
-                    Write-Host ("  * [{0}] {1}" -f $act.Category, $act.Decision) -ForegroundColor White
-                    Write-Host ("      -> {0}" -f $act.Reason) -ForegroundColor Gray
+                    Write-Host ("  [{0}] {1}" -f $act.Category, $act.Decision) -ForegroundColor White
+                    Write-Host ("      {0}" -f $act.Reason) -ForegroundColor Gray
                 }
                 Pause-DobbexCli
             }
             '3' {
                 Show-DobbexCliHeader
-                Write-Host '  [1] Full Hardware-Aware CPU & Power Optimize' -ForegroundColor Cyan
-                Write-Host '  [2] Activate DOBBEX Ultimate Gaming Power Plan Only' -ForegroundColor White
-                Write-Host '  [3] Set Win32PrioritySeparation = 38 (Low Latency Gaming)' -ForegroundColor White
-                Write-Host '  [4] Set Win32PrioritySeparation = 42 (Competitive Fixed)' -ForegroundColor White
-                Write-Host '  [5] Boost Top 15 Competitive Games (Safe High Priority)' -ForegroundColor Green
-                Write-Host '  [6] Boost Custom Game .EXE' -ForegroundColor White
-                Write-Host '  [7] Revert Game Process Priorities' -ForegroundColor Yellow
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  CPU Menu >').Trim()
+                Write-Host '  [1] Full Hardware-Aware CPU & Power Optimize'
+                Write-Host '  [2] Activate DOBBEX Ultimate Power Plan'
+                Write-Host '  [3] Win32PrioritySeparation = 38 (Low Latency)'
+                Write-Host '  [4] Win32PrioritySeparation = 42 (Competitive)'
+                Write-Host '  [5] Boost Top 15 Competitive Games'
+                Write-Host '  [6] Boost Custom Game .EXE'
+                Write-Host '  [7] Revert Game Priorities'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  CPU >').Trim()
                 if ($c -eq '1') { Invoke-DobbexCpuOptimize; Pause-DobbexCli }
                 elseif ($c -eq '2') { Invoke-DobbexPowerPlan | Out-Null; Pause-DobbexCli }
                 elseif ($c -eq '3') { Set-DobbexWin32Priority -Value 38; Pause-DobbexCli }
                 elseif ($c -eq '4') { Set-DobbexWin32Priority -Value 42; Pause-DobbexCli }
                 elseif ($c -eq '5') { Set-DobbexGamePriorities; Pause-DobbexCli }
-                elseif ($c -eq '6') {
-                    $g = Read-Host '  Enter game executable (e.g. cs2.exe)'
-                    if ($g) { Set-DobbexGamePriorities -Executables @($g) }
-                    Pause-DobbexCli
-                }
+                elseif ($c -eq '6') { $g = Read-Host '  Game .exe'; if ($g) { Set-DobbexGamePriorities -Executables @($g) }; Pause-DobbexCli }
                 elseif ($c -eq '7') { Set-DobbexGamePriorities -Revert; Pause-DobbexCli }
             }
             '4' {
                 Show-DobbexCliHeader
-                Write-Host '  [1] Full Auto GPU & DirectX Optimize (NVIDIA / AMD / Intel)' -ForegroundColor Cyan
-                Write-Host '  [2] Enable PCIe GPU MSI Interrupt Mode' -ForegroundColor Green
-                Write-Host '  [3] Enable Game Mode & Disable Game DVR' -ForegroundColor White
-                Write-Host '  [4] Enable HAGS  |  [5] Disable HAGS' -ForegroundColor White
-                Write-Host '  [6] Disable MPO (Fix Stutter)  |  [7] Restore MPO' -ForegroundColor White
-                Write-Host '  [8] Clean GPU & DirectX Shader Cache' -ForegroundColor Yellow
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  GPU Menu >').Trim()
+                Write-Host '  [1] Full Auto GPU & DirectX Optimize'
+                Write-Host '  [2] Enable PCIe GPU MSI Interrupt Mode'
+                Write-Host '  [3] Game Mode ON + Game DVR OFF'
+                Write-Host '  [4] Enable HAGS  |  [5] Disable HAGS'
+                Write-Host '  [6] Disable MPO  |  [7] Restore MPO'
+                Write-Host '  [8] Clean GPU & DirectX Shader Cache'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  GPU >').Trim()
                 if ($c -eq '1') { Invoke-DobbexGpuOptimize; Pause-DobbexCli }
                 elseif ($c -eq '2') { Enable-DobbexGpuMsiMode; Pause-DobbexCli }
                 elseif ($c -eq '3') { Set-DobbexGameDvrAndMode -Optimize $true; Pause-DobbexCli }
@@ -3836,12 +5059,12 @@ function Start-DobbexConsoleTui {
             }
             '5' {
                 Show-DobbexCliHeader
-                Write-Host '  [1] AI Tier-Aware RAM & Storage Optimize' -ForegroundColor Cyan
-                Write-Host '  [2] Instant Live RAM Purge (Free Standby Memory)' -ForegroundColor Green
-                Write-Host '  [3] Deep Temp, Crash Dumps & Shader Cache Cleaner' -ForegroundColor White
-                Write-Host '  [4] Deep Cleaner + Windows Update Download Cache' -ForegroundColor Yellow
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  RAM Menu >').Trim()
+                Write-Host '  [1] Tier-Aware RAM & Storage Optimize'
+                Write-Host '  [2] Instant Live Standby RAM Purge'
+                Write-Host '  [3] Clean Temp, Crash Dumps & Shader Caches'
+                Write-Host '  [4] Deep Clean (+ Windows Update Download Cache)'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  RAM >').Trim()
                 if ($c -eq '1') { Invoke-DobbexRamStorageOptimize; Pause-DobbexCli }
                 elseif ($c -eq '2') { Invoke-DobbexLiveRamClean | Out-Null; Pause-DobbexCli }
                 elseif ($c -eq '3') { Invoke-DobbexJunkCleaner | Out-Null; Pause-DobbexCli }
@@ -3849,14 +5072,14 @@ function Start-DobbexConsoleTui {
             }
             '6' {
                 Show-DobbexCliHeader
-                Write-Host '  [WI-FI PROTECTION ACTIVE - Wi-Fi is NEVER disabled]' -ForegroundColor Green
-                Write-Host '  [1] Run Low-Ping TCP, Nagle & NIC Power Optimizer' -ForegroundColor Cyan
-                Write-Host '  [2] Benchmark Fastest Gaming DNS Providers' -ForegroundColor Green
-                Write-Host '  [3] Set Cloudflare DNS (1.1.1.1)  |  [4] Set Google DNS (8.8.8.8)' -ForegroundColor White
-                Write-Host '  [5] Set Quad9 DNS (9.9.9.9)       |  [6] Reset Auto DNS (DHCP)' -ForegroundColor White
-                Write-Host '  [7] Live Ping & Jitter Test       |  [8] Repair Network & Wi-Fi Stack' -ForegroundColor Yellow
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  Network Menu >').Trim()
+                Write-Host '  [Wi-Fi Protection Active - Wi-Fi is never disabled]' -ForegroundColor Green
+                Write-Host '  [1] Low-Ping TCP, Nagle & NIC Power Optimizer'
+                Write-Host '  [2] Benchmark Fastest Gaming DNS'
+                Write-Host '  [3] Cloudflare (1.1.1.1)  |  [4] Google (8.8.8.8)'
+                Write-Host '  [5] Quad9 (9.9.9.9)       |  [6] Reset Auto (DHCP)'
+                Write-Host '  [7] Live Ping Test        |  [8] Repair Wi-Fi & Winsock'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  Network >').Trim()
                 if ($c -eq '1') { Invoke-DobbexNetworkOptimize; Pause-DobbexCli }
                 elseif ($c -eq '2') { Test-DobbexDnsLatency | Out-Null; Pause-DobbexCli }
                 elseif ($c -eq '3') { Set-DobbexDnsProvider -Provider Cloudflare; Pause-DobbexCli }
@@ -3868,13 +5091,13 @@ function Start-DobbexConsoleTui {
             }
             '7' {
                 Show-DobbexCliHeader
-                Write-Host '  [1] Remove Safe Windows Bloatware (Keeps Store & Xbox)' -ForegroundColor Cyan
-                Write-Host '  [2] Disable Telemetry, Ads & Edge Background' -ForegroundColor White
-                Write-Host '  [3] Enable Telemetry Hosts Shield  |  [4] Remove Hosts Shield' -ForegroundColor White
-                Write-Host '  [5] Optimize Raw 1:1 Mouse, Keyboard, USB & MMCSS' -ForegroundColor Green
-                Write-Host '  [6] Optimize Input + FPS Visual Effects Trim' -ForegroundColor Green
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  Debloat Menu >').Trim()
+                Write-Host '  [1] Safe Bloatware Removal (Keeps Store & Xbox)'
+                Write-Host '  [2] Disable Telemetry, Ads & Edge Background'
+                Write-Host '  [3] Enable Telemetry Hosts Block  |  [4] Remove Hosts Block'
+                Write-Host '  [5] Raw 1:1 Mouse, Keyboard, USB & MMCSS'
+                Write-Host '  [6] Input Latency + Visual FPS Trim'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  Debloat >').Trim()
                 if ($c -eq '1') { Invoke-DobbexSafeDebloat | Out-Null; Pause-DobbexCli }
                 elseif ($c -eq '2') { Invoke-DobbexTelemetryPrivacy; Pause-DobbexCli }
                 elseif ($c -eq '3') { Add-DobbexTelemetryHosts | Out-Null; Pause-DobbexCli }
@@ -3884,17 +5107,16 @@ function Start-DobbexConsoleTui {
             }
             '8' {
                 Show-DobbexCliHeader
-                Write-Host '  [1] Safe Gaming Services Preset (Recommended)' -ForegroundColor Cyan
-                Write-Host '  [2] Competitive Max FPS Services Preset' -ForegroundColor White
-                Write-Host '  [3] Disable Windows Update   |  [4] Re-enable Windows Update' -ForegroundColor White
-                Write-Host '  [5] Disable Xbox Services    |  [6] Re-enable Xbox Services' -ForegroundColor White
-                Write-Host '  [7] Disable Print Spooler    |  [8] Re-enable Print Spooler' -ForegroundColor White
-                Write-Host '  [9] Disable Bluetooth        |  [10] Re-enable Bluetooth' -ForegroundColor White
-                Write-Host '  [11] Disable Remote Access   |  [12] Re-enable Remote Access' -ForegroundColor White
-                Write-Host '  [13] Disable Windows Search  |  [14] Re-enable Windows Search' -ForegroundColor White
-                Write-Host '  [15] Restore All Services to Windows 10 Defaults' -ForegroundColor Green
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  Services Menu >').Trim()
+                Write-Host '  [1] Safe Gaming Services Preset    |  [2] Competitive Services Preset'
+                Write-Host '  [3] Disable Windows Update         |  [4] Re-enable Windows Update'
+                Write-Host '  [5] Disable Xbox Services          |  [6] Re-enable Xbox Services'
+                Write-Host '  [7] Disable Print Spooler          |  [8] Re-enable Print Spooler'
+                Write-Host '  [9] Disable Bluetooth              |  [10] Re-enable Bluetooth'
+                Write-Host '  [11] Disable Remote Access         |  [12] Re-enable Remote Access'
+                Write-Host '  [13] Disable Windows Search        |  [14] Re-enable Windows Search'
+                Write-Host '  [15] Restore All Services to Windows 10 Defaults'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  Services >').Trim()
                 if ($c -eq '1') { Invoke-DobbexServicesSafePreset; Pause-DobbexCli }
                 elseif ($c -eq '2') { Invoke-DobbexServicesCompetitivePreset; Pause-DobbexCli }
                 elseif ($c -eq '3') { Set-DobbexFeatureToggle -Feature WindowsUpdate -Enable $false; Pause-DobbexCli }
@@ -3913,13 +5135,13 @@ function Start-DobbexConsoleTui {
             }
             '9' {
                 Show-DobbexCliHeader
-                Write-Host '  [1] Create Windows System Restore Point' -ForegroundColor Green
-                Write-Host '  [2] Restore Last DOBBEX HEX Backup Snapshot' -ForegroundColor Cyan
-                Write-Host '  [3] Reset ALL Tweaks to Windows 10 Factory Defaults' -ForegroundColor Red
-                Write-Host '  [4] Repair Corrupt Windows Files (DISM + SFC)' -ForegroundColor Yellow
-                Write-Host '  [5] Audit Startup Programs' -ForegroundColor White
-                Write-Host '  [0] Back' -ForegroundColor Gray
-                $c = (Read-Host '  Repair Menu >').Trim()
+                Write-Host '  [1] Create System Restore Point'
+                Write-Host '  [2] Restore Last DOBBEX HEX Backup'
+                Write-Host '  [3] Reset ALL to Windows 10 Defaults'
+                Write-Host '  [4] Repair Windows Files (DISM + SFC)'
+                Write-Host '  [5] Audit Startup Programs'
+                Write-Host '  [0] Back'
+                $c = (Read-Host '  Repair >').Trim()
                 if ($c -eq '1') { New-DobbexRestorePoint -Description 'DOBBEX_HEX_ManualRestorePoint' | Out-Null; Pause-DobbexCli }
                 elseif ($c -eq '2') { Restore-DobbexFromBackup | Out-Null; Pause-DobbexCli }
                 elseif ($c -eq '3') { Reset-DobbexWindowsDefaults; Pause-DobbexCli }
@@ -3930,10 +5152,7 @@ function Start-DobbexConsoleTui {
                 Get-DobbexSystemProfile | Out-Null
                 Invoke-DobbexAiAnalysis -Profile $Script:SystemProfile | Out-Null
             }
-            '0' {
-                Write-Host '  Exiting DOBBEX HEX. Stay fast, gamer!' -ForegroundColor Cyan
-                break
-            }
+            '0' { Write-Host '  Exiting DOBBEX HEX.' -ForegroundColor Gray; break }
         }
         if ($sel -eq '0') { break }
     }
@@ -3961,7 +5180,6 @@ if ($CLI) {
     return
 }
 
-# Hybrid Default: Launch Dark Neon Cyber-Hex WPF GUI, auto-fallback to Console TUI if unavailable
 $guiOk = Start-DobbexWpfGui
 if (-not $guiOk) {
     Start-DobbexConsoleTui
